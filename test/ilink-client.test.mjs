@@ -107,3 +107,10 @@ test('sendMessage 限流重试耗尽抛 ILinkError', async () => {
     ILinkError,
   )
 })
+
+test('getUpdates 短超时 abort 返回空不抛错（长轮询语义）', async () => {
+  const fetchImpl = async () => { throw new DOMException('aborted', 'AbortError') }
+  const resp = await getUpdates({ baseUrl: BASE, token: 'T', buf: 'b', timeoutMs: 8000, fetchImpl })
+  assert.equal(resp.ret, 0)
+  assert.deepEqual(resp.msgs, [])
+})

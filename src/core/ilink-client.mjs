@@ -50,7 +50,7 @@ function buildBaseInfo(botAgent) {
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
-async function apiPost({ baseUrl, endpoint, body, token, timeoutMs, signal, fetchImpl = fetch }) {
+async function apiPost({ baseUrl, endpoint, body, token, timeoutMs, signal, lenientAbort = false, fetchImpl = fetch }) {
   const base = baseUrl.endsWith('/') ? baseUrl : `${baseUrl}/`
   const controller = timeoutMs ? new AbortController() : undefined
   const t = controller ? setTimeout(() => controller.abort(), timeoutMs) : undefined
@@ -67,7 +67,9 @@ async function apiPost({ baseUrl, endpoint, body, token, timeoutMs, signal, fetc
     return JSON.parse(raw)
   } catch (err) {
     if (err instanceof ILinkError) throw err
-    if (err?.name === 'AbortError' && timeoutMs === LONG_POLL_TIMEOUT_MS) {
+    // 长轮询（lenientAbort）超时/中断都视为"本轮无数据"返回空，由调用方（检查 signal.aborted）决定退出。
+    // 普通请求（sendMessage 等）超时仍抛错，交给调用方的重试逻辑处理。
+    if (err?.name === 'AbortError' && lenientAbort) {
       return { ret: 0, msgs: [], get_updates_buf: body?.get_updates_buf ?? '' }
     }
     throw err
@@ -132,6 +134,7 @@ export async function getUpdates({ baseUrl, token, buf = '', timeoutMs = LONG_PO
     token,
     timeoutMs,
     signal,
+    lenientAbort: true, // 长轮询：超时/中断都返回空，由调用方检查 signal.aborted 决定退出
     body: { get_updates_buf: buf, base_info: buildBaseInfo(botAgent) },
     ...(fetchImpl ? { fetchImpl } : {}),
   })
