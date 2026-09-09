@@ -10,7 +10,8 @@
   "channels": {
     "cli": { "enabled": true },
     "acp": { "enabled": false },
-    "qq": { "enabled": false }
+    "qq": { "enabled": false },
+    "ilink": { "enabled": false, "stateDir": "./.state" }
   },
   "stateDir": "./.state"
 }

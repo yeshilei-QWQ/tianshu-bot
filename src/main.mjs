@@ -15,8 +15,10 @@ import { makeRegistry } from './core/channels.mjs'
 import { CliChannel } from './channels/cli.mjs'
 import { AcpChannel } from './channels/acp.mjs'
 import { QqChannel } from './channels/qq.mjs'
+import { IlinkChannel } from './channels/ilink.mjs'
 import { resolveApprovalMode } from './approvals.mjs'
 import { handleApprovalEvent } from './approval-flow.mjs'
+import { createStore as createIlinkStore } from './core/ilink-creds.mjs'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 const ROOT = join(__dirname, '..')
@@ -37,7 +39,13 @@ async function main() {
   const store = new ChatSessionStore(join(config.stateDir ?? './.state', 'chat-sessions.jsonl'))
   const registry = makeRegistry()
 
-  for (const [id, factory] of [['cli', () => new CliChannel()], ['acp', () => new AcpChannel()], ['qq', () => new QqChannel()]]) {
+  const ilinkCreds = createIlinkStore(config.channels?.ilink?.stateDir)
+  for (const [id, factory] of [
+    ['cli', () => new CliChannel()],
+    ['acp', () => new AcpChannel()],
+    ['qq', () => new QqChannel()],
+    ['ilink', () => new IlinkChannel({ creds: ilinkCreds, botAgent: 'Tianshu Weixin Channel' })],
+  ]) {
     if (config.channels[id]?.enabled) {
       const ch = factory()
       registry.register(ch)

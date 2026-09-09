@@ -1,0 +1,86 @@
+// ilink.mjs — 微信 ClawBot (iLink) 通道
+// 复用 tianshu-bot 的 Channel 抽象：start 长轮询收微信消息 → onUserMessage；
+// sendText 发消息；askQuestion 把审批转成微信问题、等用户回复（approve/reject，超时 fail-closed）。
+// 每个微信用户（ilink_user_id = from_user_id）对应一个聊天会话，ChatSessionStore 由 main.mjs 负责。
+import * as ilink from '../core/ilink-client.mjs'
+import { Channel } from '../core/channels.mjs'
+
+export class IlinkChannel extends Channel {
+  constructor({ client = ilink, creds, botAgent }) {
+    super('ilink')
+    this.client = client
+    this.creds = creds
+    this.botAgent = botAgent
+    this.pendingApproval = new Map() // chatId -> { resolve, timer }
+    this.abort = new AbortController()
+    this.cred = null
+  }
+
+  async start() {
+    const cred = this.creds.loadCredentials()
+    if (!cred?.bot_token) {
+      throw new Error('iLink 未登录：请先运行 `node bin/ilink-login.mjs` 完成微信扫码绑定')
+    }
+    this.cred = cred
+    this._pollLoop() // 不阻塞 start，长轮询后台跑
+  }
+
+  async stop() {
+    this.abort.abort()
+  }
+
+  async _pollLoop() {
+    let buf = this.creds.loadBuf()
+    while (!this.abort.signal.aborted) {
+      try {
+        const resp = await this.client.getUpdates({
+          baseUrl: this.cred.baseurl, token: this.cred.bot_token,
+          buf, botAgent: this.botAgent, signal: this.abort.signal,
+        })
+        buf = resp.get_updates_buf ?? buf
+        this.creds.saveBuf(buf)
+        for (const m of this.client.normalizeInboundMessages(resp)) {
+          if (m.from && (m.text || m.voiceText)) this._handleInbound(m)
+        }
+      } catch (err) {
+        if (this.abort.signal.aborted) break
+        console.warn(`[ilink] 长轮询错误：${err?.message ?? err}`)
+        await new Promise((r) => setTimeout(r, 1000))
+      }
+    }
+  }
+
+  _handleInbound(m) {
+    const prompt = (m.text || '').trim() + (m.voiceText ? (m.text ? '\n' : '') + m.voiceText.trim() : '')
+    const pending = this.pendingApproval.get(m.from)
+    if (pending) {
+      clearTimeout(pending.timer)
+      this.pendingApproval.delete(m.from)
+      pending.resolve(this._parseApproval(prompt))
+      return
+    }
+    this.onUserMessage(m.from, prompt)
+  }
+
+  _parseApproval(text) {
+    // fail-closed：只有明确的「批准」词才放行，其余（含超时/缺省）一律 reject
+    return /^(y|yes|approve|同意|批准|好|对|可以)\b/i.test(text.trim()) ? 'approve' : 'reject'
+  }
+
+  async sendText(chatId, text) {
+    await this.client.sendMessage({
+      baseUrl: this.cred.baseurl, token: this.cred.bot_token, to: chatId, text, botAgent: this.botAgent,
+    })
+  }
+
+  async askQuestion(chatId, question) {
+    await this.sendText(chatId, question)
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        this.pendingApproval.delete(chatId)
+        resolve('reject') // 超时 fail-closed（INV2）
+      }, 90_000)
+      this.pendingApproval.set(chatId, { resolve, timer })
+    })
+  }
+}
