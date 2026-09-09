@@ -1,48 +1,48 @@
 # tianshu-bot — 天枢聊天桥（私用）
 
-把 IM（微信 ClawBot / QQ，预留）接进**天枢 agent** 的桥接层。天枢侧不写一行代码：
+把 IM（微信 iLink/ClawBot、QQ 预留、本地 CLI）接进**天枢 agent** 的桥接层。
 桥接器只当一个"客户端"，讲天枢自己的 sidecar 协议（`rivet serve` 的 REST + events），
 对外把消息通道抽象成统一的 channel 接口。
 
 ```
-微信(ClawBot/ACP) ─┐
-QQ Bot ────────────┼→ [channel 适配层] → [会话管理] → [tianshu-client] → rivet serve（天枢内核）
-本地 cli ──────────┘       每联系人一个天枢会话，可续聊                (隔离沙箱/桌面实例均可)
+微信(iLink/ClawBot) ─┐
+本地 cli ────────────┼→ [channel 适配层] → [会话管理] → [tianshu-client] → rivet serve（天枢内核）
+QQ(占位) ────────────┘       每联系人一个天枢会话，可续聊
 ```
 
-## 仓库结构
+## 已实现
 
-```
-src/
-  core/tianshu-client.mjs   rivet serve 客户端：建会话/prompt/事件轮询/中止
-  core/channels.mjs         channel 接口 + 注册表（sendText / askQuestion）
-  core/sessions.mjs         聊天侧 chatId ↔ 天枢 sessionId 映射（内存 + JSONL 持久化）
-  approvals.mjs             审批策略：skip（自动放行）/ deny / ask（转成消息问人，待实现）
-  channels/cli.mjs          本地命令行通道（无微信也能完整测桥）
-  channels/acp.mjs          ACP(stdio JSON-RPC) 服务骨架 —— 微信 ClawBot/OpenClaw 接入点（WIP）
-  channels/qq.mjs           QQ 通道占位（协议待定：Bot API / NapCat / LLOneBot…）
-  main.mjs                  入口：按 config 拉起 channel + 客户端
-config.example.json         配置样例（serve 地址/token/审批策略/通道开关）
-docs/                       架构说明、微信接入现状、QQ 接入笔记
-```
+- **iLink 微信通道**（`src/channels/ilink.mjs` + `src/core/ilink-client.mjs`）：腾讯官方 ClawBot/iLink 协议，扫码绑定 + 消息收发（**真机已验证**）。参考 dsh-clawbot + 官方 `@tencent-weixin/openclaw-weixin`。
+- **ask/deny 审批**（`src/approvals.mjs` + `src/approval-flow.mjs`）：写类工具转微信/IM 问句，用户明确批准才放行，否则拒绝（fail-closed）。事件类型为 serve 的 `approval_required`/`approval_resolved`。
+- 通道抽象（`src/core/channels.mjs`）、会话映射（`src/core/sessions.mjs`，ChatSessionStore）、tianshu-client（`src/core/tianshu-client.mjs`）。
 
-## 快速开始（本地 cli 通道冒烟）
+## 快速开始
 
 ```bash
-# 1. 起一个天枢 serve（任意实例，沙箱/桌面 sidecar 均可）：
-#    RIVET_HOME=… RIVET_SERVER_TOKEN=xxx rivet serve --port 3100
-#    桌面端已在跑的话，直接复用它的地址+token（见 docs/architecture.md）
+# 1. 安装依赖（qrcode-generator）
+npm install
 
-# 2. 配 config.local.json（从 config.example.json 复制，填 serveUrl/token）
+# 2. 微信扫码登录 → 凭据存 ~/.dsh/tianshu-ilink/credentials.json
+node bin/ilink-login.mjs
 
-# 3. 跑起来，在终端里直接聊天：
-node src/main.mjs --config config.local.json
-> 帮我看下这个项目的 README 讲了什么
+# 3. 配置（填 serve 地址/token + channels.ilink.enabled=true）
+cp config.example.json config.local.json
+
+# 4. 启动 → 微信里给 bot 发消息 → 天枢会话回复
+node src/main.mjs
 ```
 
-## 约定与安全
+## 测试
 
-- 桥接器进程自己持有 serve token；**不进任何 IM 侧配置，不落 IM 日志**。
-- 写类工具默认走 `approvals.policy`（见 config）。微信/QQ 里无法弹审批卡，
-  `skip` 档最顺但有覆盖风险，`ask` 档（转消息问人）实现后建议优先。
-- 本仓库私用为主；若以后公开，先清掉一切真实地址/token 痕迹。
+`npm test`（`node --test`）—— 23 项单测（approvals 6 + approval-flow 8 + ilink-client 9）。
+
+## 安全
+
+- 凭据 `bot_token` 存用户目录；Windows 下 0600 不生效（mode 被文件系统忽略），实际靠用户目录 ACL，如需严格用 `icacls` 收紧。
+- token 不落 IM 日志。
+- ask 审批：写类工具须用户确认才放行，默认拒绝。
+
+## 限制（需 serve）
+
+- 接天枢 agent **智能回复**需一个运行中的 `rivet serve` 实例。本仓库验证时环境无 serve，故"消息→天枢→回复"链路**未实测**；iLink 通道的扫码绑定 + 消息收发已真机验证。
+- `acp`（OpenClaw-ACP）通道为骨架占位（WIP），当前微信主路是 iLink。
