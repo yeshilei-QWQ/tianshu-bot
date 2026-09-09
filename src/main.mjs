@@ -1,10 +1,10 @@
 // main.mjs — 桥接器入口
 // 职责：建天枢会话（每 chatId 一个，可 /new 重置）→ 用户消息 → prompt →
-//       轮询 events → 把增量文本/完成态回给通道。
+//       轮询 events → 把增量文本/审批/完成态回给通道。
 // 简化策略 v0.1：
 //   - 同步轮询：prompt 返回即开始拉事件，直到 turn_complete/error/timeout。
 //   - 文本只回显 text_delta 的去重合并（按轮拉全量 + 游标去重）。
-//   - ask 审批策略：TODO（见 approvals.mjs）。
+//   - ask/deny 审批：命中 approval_required 时转交 approval-flow 处理。
 
 import { readFileSync, existsSync } from 'node:fs'
 import { join, dirname } from 'node:path'
@@ -16,6 +16,7 @@ import { CliChannel } from './channels/cli.mjs'
 import { AcpChannel } from './channels/acp.mjs'
 import { QqChannel } from './channels/qq.mjs'
 import { resolveApprovalMode } from './approvals.mjs'
+import { handleApprovalEvent } from './approval-flow.mjs'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 const ROOT = join(__dirname, '..')
@@ -43,10 +44,11 @@ async function main() {
     }
   }
 
-  const approvalMode = resolveApprovalMode(config.approvals?.policy ?? 'skip')
+  const policy = config.approvals?.policy ?? 'skip'
+  const approvalMode = resolveApprovalMode(policy)
 
-  /** 同步等一轮回复：拉全量事件、去重、把文本增量回给通道。 */
-  async function runTurn(sessionId, chatId, sendText, since) {
+  /** 同步等一轮回复：拉全量事件、去重、把文本增量/审批请求回给通道。 */
+  async function runTurn(sessionId, chatId, sendText, since, { policy, ask } = {}) {
     const seen = new Set(since ? since.map((e) => e.seq ?? e.ts ?? JSON.stringify(e)) : [])
     const deadline = Date.now() + TURN_TIMEOUT_MS
     let lastEmittedAt = Date.now()
@@ -55,6 +57,11 @@ async function main() {
       const fresh = events.filter((e) => !seen.has(e.seq ?? e.ts ?? JSON.stringify(e)))
       for (const e of fresh) seen.add(e.seq ?? e.ts ?? JSON.stringify(e))
       for (const e of fresh) {
+        if (e.type === 'approval_required' && e.data?.requestId) {
+          await handleApprovalEvent({ event: e, chatId, policy, client, sessionId, sendText, ask })
+          lastEmittedAt = Date.now()
+          continue
+        }
         if (e.type === 'text_delta' && typeof e.data?.text === 'string') {
           await sendText(chatId, e.data.text)
           lastEmittedAt = Date.now()
@@ -94,7 +101,10 @@ async function main() {
           await ch.sendText(chatId, `（会话已建 ${sessionId}）`)
         }
         await client.prompt(sessionId, text)
-        const { terminal } = await runTurn(sessionId, chatId, (c, t) => ch.sendText(c, t), [])
+        const { terminal } = await runTurn(sessionId, chatId, (c, t) => ch.sendText(c, t), [], {
+          policy,
+          ask: (c, q) => ch.askQuestion(c, q),
+        })
         await ch.sendText(chatId, terminal === 'turn_complete' ? '' : `\n[${terminal}]`)
       } catch (err) {
         try { await ch.sendText(chatId, `[桥错误] ${err.message}`) } catch { /* channel dead */ }
