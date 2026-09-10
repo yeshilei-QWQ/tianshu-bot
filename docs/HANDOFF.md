@@ -112,13 +112,18 @@ node src/smoke.mjs --config config.local.json          # → ✓ 链路通（tur
 
 ## 遗留 / 待办（按优先级）
 
-1. **【已完成】bot 接入天枢智能体 + 微信端到端**：入站、出站均通过，用户已在微信客户端确认收到回复（见上）。**本机当前可直接用**：serve 在 3210、`node src/main.mjs` 常驻。跨机 / 重启后按「本机起 serve」+ 重新扫码即可。
-2. **删 SSH 私钥（D）**：本机 `~/.ssh/id_ed25519` + GitHub `HZLRJ001` 公钥。**删除会禁用本机 GitHub SSH push**（换 HTTPS+PAT 或重生成 key 前不要删）。用户叮嘱过，待确认用户不再从本机上传后再删。
-3. **`qr.html` 临时文件**：出现在上一会话的机器根目录（untracked，未提交/打包），扫码生成的临时二维码页，可删。（本仓库不含该文件。）
-4. **`acp`/`qq` 通道**：`src/channels/acp.mjs`（WIP，TODO 标注需对照 ACP 官方 schema 补 capabilities/建会话/prompt 转发）、`src/channels/qq.mjs`（未实现，start 抛错）。当前微信主路是 iLink。
-5. **天枢 harness 协作/PR**（`huiliyi37` 加 collaborator + 提 PR 给 Tianshu-harness）：用户暂缓（"不急"），未做。加 collaborator 需用户在 GitHub 网页操作。
-6. **serve session close/archive 端点**：`/new` 现在用 `abort` 兜底；若 serve 提供彻底释放会话的端点，替换之（见 `src/main.mjs` 注释）。
-7. **smoke 退出时的 libuv 断言**：Windows 上 `node` 退出偶发 `Assertion failed: !(handle->flags & UV_HANDLE_CLOSING)`（不影响链路结果）。桥长期驻留是否受影响待观察。
+1. **【最实际】开机自启**：本机**没有任何自启机制**（已核：启动文件夹仅 OneNote 快捷方式；`HKCU\...\Run` 仅 OneDrive/ctfmon/Razer/Edge；计划任务无相关项）。电脑重启后 `rivet serve` / `src/main.mjs` / `bin/console.mjs` 三个进程全没了，微信 bot 随之失效。方案候选：计划任务（登录时触发，可设失败重启）或启动文件夹放 `.cmd`；注意 serve 需要 `RIVET_SERVER_TOKEN` + `RIVET_HOME`，且桌面应用的 sidecar 已占 3100（桥用 3210）。
+2. **控制台没有会话列表**：微信侧 `/list` + `/use` 已有（列天枢侧全部会话、接入已有会话），网页侧看不到会话、也不能一键切。ZCode 那套「桌面端也能看/切任务」还差这一块。
+3. **工作区限制偏松**：`config.local.json` 的 `allowedRoots` 当前含 `C:\Users\11025`（覆盖整个家目录），所以只挡住家目录以外。要收紧就在控制台把那个勾去掉、保存、重启桥。
+4. **接入 Tianshu-harness**：方向已定，**用户明确暂不开工**（见上节）。
+5. **删 SSH 私钥**：本机 `~/.ssh/id_ed25519` + GitHub `HZLRJ001` 公钥。**删除会禁用本机 GitHub SSH push**（换 HTTPS+PAT 或重生成 key 前不要删）。待用户确认不再从本机上传后再动。
+6. **`acp` / `qq` 通道未实现**：`src/channels/acp.mjs`（WIP，需对照 ACP 官方 schema）、`src/channels/qq.mjs`（`start` 抛错）。当前微信主路是 iLink，无 QQ 需求则不必做。
+7. **观察项**：Windows 上 `node` 退出偶发 `Assertion failed: !(handle->flags & UV_HANDLE_CLOSING)`（不影响链路结果，长期驻留是否受影响待观察）；`browser_debug` 在本机持续 `Target page closed`，控制台交互只能靠单测 + 手点。
+
+**已澄清、无需再改的**（避免下个会话重复排查）：
+
+- `/new` 用 `abort` + 解绑映射、**不归档**旧会话——这是**有意为之**：`/list` 默认不含归档，若改为归档，旧会话反而会从列表里消失、找不回来。serve 的 `DELETE /sessions/:id`（归档）保留给 `/del` 用。
+- `qr.html`：出现在上一会话那台机器（`Administrator`）的根目录，**本仓库不含**，不影响本机。
 
 ## 安全注意
 
