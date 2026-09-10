@@ -1,0 +1,112 @@
+// test/tianshu-client.test.mjs — tianshu-client.mjs 协议契约单测（node:test）
+// 用注入的 fetchImpl 验证对 rivet serve 的 REST 调用形状（不触网）。
+// 端点对齐 src/server/session-routes.ts：/sessions、/prompt、/events、/abort、/interventions/:rid/answer。
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { TianshuClient } from '../src/core/tianshu-client.mjs'
+
+const BASE = 'http://127.0.0.1:3100'
+
+function makeFetchImpl({ status = 200, body } = {}) {
+  const calls = []
+  const impl = async (url, opts) => {
+    calls.push({ url, method: opts?.method, headers: opts?.headers, body: opts?.body })
+    return {
+      ok: status >= 200 && status < 300,
+      status,
+      text: async () => (body === undefined ? '' : JSON.stringify(body)),
+    }
+  }
+  impl.calls = calls
+  return impl
+}
+
+test('createSession POST /sessions，携带 cwd/title/model/approvalMode，返回 id', async () => {
+  const fetchImpl = makeFetchImpl({ body: { id: 'sess-1' } })
+  const client = new TianshuClient({ baseUrl: BASE, token: 'T', fetchImpl })
+  const id = await client.createSession({
+    cwd: '/proj', title: 't:1', model: 'deepseek-v4-flash', approvalMode: 'manual',
+  })
+  assert.equal(id, 'sess-1')
+  const call = fetchImpl.calls[0]
+  assert.equal(call.method, 'POST')
+  assert.equal(call.url, `${BASE}/sessions`)
+  assert.equal(call.headers.Authorization, 'Bearer T')
+  const body = JSON.parse(call.body)
+  assert.deepEqual(body, {
+    cwd: '/proj', title: 't:1', model: 'deepseek-v4-flash', approvalMode: 'manual',
+  })
+})
+
+test('baseUrl 末尾斜杠被规整（不产生 //sessions）', async () => {
+  const fetchImpl = makeFetchImpl({ body: { id: 'x' } })
+  const client = new TianshuClient({ baseUrl: `${BASE}/`, token: 'T', fetchImpl })
+  await client.createSession({ cwd: '/p' })
+  assert.equal(fetchImpl.calls[0].url, `${BASE}/sessions`)
+})
+
+test('prompt POST /sessions/:id/prompt {prompt}', async () => {
+  const fetchImpl = makeFetchImpl({ body: { ok: true } })
+  const client = new TianshuClient({ baseUrl: BASE, token: 'T', fetchImpl })
+  await client.prompt('s1', '你好')
+  const call = fetchImpl.calls[0]
+  assert.equal(call.method, 'POST')
+  assert.equal(call.url, `${BASE}/sessions/s1/prompt`)
+  assert.deepEqual(JSON.parse(call.body), { prompt: '你好' })
+})
+
+test('abort POST /sessions/:id/abort', async () => {
+  const fetchImpl = makeFetchImpl({ body: {} })
+  const client = new TianshuClient({ baseUrl: BASE, token: 'T', fetchImpl })
+  await client.abort('s1')
+  const call = fetchImpl.calls[0]
+  assert.equal(call.method, 'POST')
+  assert.equal(call.url, `${BASE}/sessions/s1/abort`)
+})
+
+test('events GET /sessions/:id/events，裸数组直接返回', async () => {
+  const fetchImpl = makeFetchImpl({ body: [{ seq: 1, type: 'text_delta', data: { text: 'hi' } }] })
+  const client = new TianshuClient({ baseUrl: BASE, token: 'T', fetchImpl })
+  const events = await client.events('s1')
+  assert.equal(fetchImpl.calls[0].url, `${BASE}/sessions/s1/events`)
+  assert.equal(events.length, 1)
+  assert.equal(events[0].type, 'text_delta')
+})
+
+test('events 兼容 { events: [...] } 包装', async () => {
+  const fetchImpl = makeFetchImpl({ body: { events: [{ seq: 2, type: 'turn_complete' }] } })
+  const client = new TianshuClient({ baseUrl: BASE, token: 'T', fetchImpl })
+  const events = await client.events('s1')
+  assert.equal(events.length, 1)
+  assert.equal(events[0].type, 'turn_complete')
+})
+
+test('answerIntervention POST /interventions/:rid/answer {decision}', async () => {
+  const fetchImpl = makeFetchImpl({ body: { ok: true } })
+  const client = new TianshuClient({ baseUrl: BASE, token: 'T', fetchImpl })
+  await client.answerIntervention('s1', 'req-9', 'approve')
+  const call = fetchImpl.calls[0]
+  assert.equal(call.method, 'POST')
+  assert.equal(call.url, `${BASE}/sessions/s1/interventions/req-9/answer`)
+  assert.deepEqual(JSON.parse(call.body), { decision: 'approve' })
+})
+
+test('非 2xx 抛错且携带 status 与 serve 错误信息', async () => {
+  const fetchImpl = makeFetchImpl({ status: 401, body: { error: 'unauthorized' } })
+  const client = new TianshuClient({ baseUrl: BASE, token: 'bad', fetchImpl })
+  await assert.rejects(
+    () => client.prompt('s1', 'x'),
+    (err) => {
+      assert.match(err.message, /401/)
+      assert.match(err.message, /unauthorized/)
+      return true
+    },
+  )
+})
+
+test('空响应体不崩（204/空 body）', async () => {
+  const fetchImpl = makeFetchImpl({ status: 200, body: undefined })
+  const client = new TianshuClient({ baseUrl: BASE, token: 'T', fetchImpl })
+  const r = await client.abort('s1')
+  assert.equal(r, null)
+})
