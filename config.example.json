@@ -7,6 +7,10 @@
     "approvalMode": "dangerously-skip-permissions"
   },
   "approvals": { "policy": "skip" },
+  "workspaces": {
+    "list": [],
+    "allowedRoots": []
+  },
   "channels": {
     "cli": { "enabled": true },
     "acp": { "enabled": false },

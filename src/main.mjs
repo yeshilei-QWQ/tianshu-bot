@@ -12,6 +12,8 @@ import { fileURLToPath } from 'node:url'
 import { TianshuClient } from './core/tianshu-client.mjs'
 import { ChatSessionStore } from './core/sessions.mjs'
 import { chunkText } from './core/chunk.mjs'
+import { resolveWorkspaceConfig } from './core/workspaces.mjs'
+import { createCommandHandler, isCommand } from './commands.mjs'
 import { makeRegistry } from './core/channels.mjs'
 import { CliChannel } from './channels/cli.mjs'
 import { AcpChannel } from './channels/acp.mjs'
@@ -105,34 +107,34 @@ async function main() {
     return { terminal: 'timeout', lastEmittedAt }
   }
 
+  const wsConfig = resolveWorkspaceConfig(config.workspaces)
+  const handleCommand = createCommandHandler({
+    client,
+    store,
+    wsConfig,
+    defaultCwd: config.serve.cwd,
+    serverCfg: { model: config.serve.model, approvalMode },
+  })
+
   for (const ch of registry.all()) {
     ch.setHandler(async (chatId, text) => {
       try {
-        if (text === '/new') {
-          const old = store.get(chatId)
-          if (old) {
-            // 旧会话先 abort，确保其 runTurn 停止后再丢弃映射（否则旧会话可能仍在烧 token）。
-            // TODO: 若 serve 后续提供 session close/archive 端点，改用端点彻底释放会话资源。
-            try { await client.abort(old) } catch { /* 会话可能已结束/不存在，忽略 */ }
-          }
-          store.delete(chatId)
-          await ch.sendText(chatId, '（已开新会话）')
-          return
-        }
-        if (text.startsWith('/')) {
-          await ch.sendText(chatId, '（命令：/new 开新会话；其他不支持）')
+        // 斜杠命令交给命令层（工作区切换 / 会话管理），不再散发消息
+        if (isCommand(text)) {
+          await handleCommand({ chatId, text, send: (c, t) => ch.sendText(c, t) })
           return
         }
         let sessionId = store.get(chatId)
         if (!sessionId) {
+          const cwd = store.getCwd(chatId) ?? config.serve.cwd
           sessionId = await client.createSession({
-            cwd: config.serve.cwd,
+            cwd,
             title: `tianshu-bot:${chatId}`,
             model: config.serve.model,
             approvalMode,
           })
           store.set(chatId, sessionId)
-          await ch.sendText(chatId, `（会话已建 ${sessionId}）`)
+          await ch.sendText(chatId, `（会话已建 ${sessionId}｜工作区 ${cwd}）`)
         }
         // 关键：/events 返回整个会话的累积事件。必须在 prompt 之前取一次快照作为
         // `since` 游标，否则每轮都会把历史所有 text_delta 当成新回复重发一遍
