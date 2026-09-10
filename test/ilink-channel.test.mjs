@@ -54,6 +54,15 @@ test('调速队列并发安全：同时发三条，总耗时 ≥ 2 个间隔', a
   assert.ok(dt >= 2 * interval - 15, `三条串行应 ≥${2 * interval}ms（实际 ${dt}ms）`)
 })
 
+test('空消息被跳过（iLink 对空文本返回 invalid arguments）', async () => {
+  const { ch, calls } = makeChannel()
+  const r1 = await ch.sendText('u1', '')
+  const r2 = await ch.sendText('u1', '   ')
+  const r3 = await ch.sendText('u1', null)
+  assert.deepEqual([r1, r2, r3], [{ skipped: true }, { skipped: true }, { skipped: true }])
+  assert.equal(calls.length, 0)
+})
+
 test('单次发送失败不断链，后续仍能发', async () => {
   const calls = []
   let first = true

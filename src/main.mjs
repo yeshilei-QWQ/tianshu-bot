@@ -143,7 +143,11 @@ async function main() {
           policy,
           ask: (c, q) => ch.askQuestion(c, q),
         })
-        await ch.sendText(chatId, terminal === 'turn_complete' ? '' : `\n[${terminal}]`)
+        // 仅在有异常终态时补一句提示；turn_complete 不发（此前无条件 sendText('')，
+        // 空消息被 iLink 判为 invalid arguments 并触发无谓重试）。
+        if (terminal !== 'turn_complete') {
+          await ch.sendText(chatId, `\n[${terminal}]`)
+        }
       } catch (err) {
         try { await ch.sendText(chatId, `[桥错误] ${err.message}`) } catch { /* channel dead */ }
       }

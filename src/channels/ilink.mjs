@@ -90,6 +90,11 @@ export class IlinkChannel extends Channel {
   }
 
   async sendText(chatId, text) {
+    // fail-safe：iLink 对空消息返回 ret=-2 errmsg=invalid arguments（会被误判为限流重试）。
+    if (!String(text ?? '').trim()) {
+      console.warn(`[ilink] 跳过空消息 to=${chatId}`)
+      return { skipped: true }
+    }
     const contextToken = this.contextTokens.get(chatId)
     await this._paceSend() // 先排队调速，再发
     try {
