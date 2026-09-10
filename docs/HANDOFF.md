@@ -32,6 +32,12 @@ tianshu-bot：天枢聊天桥，把 IM（微信 iLink/ClawBot、QQ 预留、本�
 
   ⚠️ 期间 commit `1495dbc` 曾把状态记为"已打通"属**过度声明**（当时只有入站证据），已由 `32e13a8` 更正。教训：`ret=0` 只代表服务端收下，**投递到用户手机必须由用户目视确认**。
 
+- **【工作区 + 会话同步 + 控制台】企业级三件套**（对齐 ZCode「桌面端 / 手机 Remote / 微信 Bot 共同推进同一工作区任务」）：
+  - **工作区 = 会话的 cwd**（天枢 serve 无独立 workspace 概念，`createSession` 的 `cwd` 即边界）。`src/core/workspaces.mjs`：以**指定路径**为主（`/ws C:\proj\x`），可选 `allowedRoots` 上锁（留空＝不限制）。
+  - **会话同步**：桥不再只认自己建的会话。`/list` 调 `GET /sessions` 列**天枢侧全部会话**（含桌面端建的），`/use <序号|id前缀>` 走 `POST /sessions/:id/resume` 接入已有会话、工作区随会话走；`/new`/`/rename`/`/del`/`/status`/`/help`。`tianshu-client` 新增 `listSessions`/`getSession`/`resumeSession`/`patchSessionTitle`/`archiveSession`。
+  - **控制台**（`bin/console.mjs`，仅绑 127.0.0.1，默认 8899）：连接状态 + **扫码绑定/解绑**（未绑定时页面内出二维码并轮询；解绑删本机凭据）+ **候选工作区勾选**（默认只列「天枢中启用的」＝会话用过的 cwd + 已配置；家目录扫描收在开关后）+ 常用工作区别名。保存原子写回 `config.local.json`，**改完需重启 bot**。
+  - `sessions.mjs` 扩为 `chatId → { sessionId, cwd }`（兼容旧 JSONL）；`ilink-creds` 加 `clearCredentials()`（幂等，不动 updates 游标）。
+
 ## 验证证据（真实运行，非模拟）
 
 - **`npm test`：39/39 通过**（approvals 6 + approval-flow 8 + ilink-client 10 + tianshu-client 9 + smoke 6）。
@@ -42,7 +48,10 @@ tianshu-bot：天枢聊天桥，把 IM（微信 iLink/ClawBot、QQ 预留、本�
   - `printf '你好，请只回复两个字：收到\n' | node src/main.mjs --config config.local.json` → `（会话已建 202609104fd48ddbc4a6）` + 天枢回复「收到」。
   - serve REST 鉴权：带 `Authorization: Bearer` → `200 {"running":false,...}`；不带 → `401`（fail-closed 符合预期）。
   - **微信真机（入站+出站）**：扫码 `STATUS=confirmed`/`LOGIN_SUCCESS`（凭据落 `.state/credentials.json`，258B）→ 微信发消息 → `.state/chat-sessions.jsonl` 新增该微信号映射 → 会话事件流 `text_delta` + `turn_complete` → 桥 `发送 ok ret=0` → **用户在微信客户端确认收到回复**。
-  - **`npm test`：58/58 通过**（approvals 6 + approval-flow 8 + ilink-client 10 + tianshu-client 9 + smoke 6 + ilink-login-web 6 + chunk 7 + ilink-channel 5 + …）。
+  - **`npm test`：138/138 通过**（approvals 6 + approval-flow 8 + ilink-client 10 + tianshu-client 16 + smoke 6 + ilink-login-web 6 + chunk 7 + ilink-channel 6 + ilink-creds 7 + workspaces 11 + sessions 8 + commands 19 + candidates 6 + config-file 6 + console 17 + …）。
+  - **工作区限制端到端（用户真机）**：控制台勾选 3 项 → 保存 → 重启 bot → 微信 `/ws C:\Windows` **被拒**（回复 102 字符）／`/ws bot` **成功**（78 字符）；bot 日志 5 组「入站 → `发送 ok ret=0`」零重试。
+  - **微信命令（用户真机）**：`/help` `/ws` `/list` `/use` `/status` 等 9 组「入站 → `发送 ok ret=0`」，零重试零失败，每条回复只发一次。
+  - **控制台 API（HTTP 实跑）**：`GET /api/state` 候选 3 / 扫描候选 30；`POST /api/ilink/login/start` 返回真实二维码（32 位 qrcode、26047 字节 SVG）；保存往返一致且 `serve`/`channels` 段不被破坏。
 - **（上一会话）iLink 真机**：扫码登录 → 凭据落盘 `C:\Users\Administrator\.dsh\tianshu-ilink\credentials.json`；微信发「你好」→ `getUpdates` 长轮询收到并解码；`sendMessage` 回测试回复 → `SEND_RET=0`。（**注意：那是另一台机器**，本机无 `.dsh` 凭据，需重新扫码。）
 
 ## 本机起 serve（复现链路）
@@ -90,6 +99,11 @@ node src/smoke.mjs --config config.local.json          # → ✓ 链路通（tur
 ## 关键文件
 
 - `src/smoke.mjs`：**配置自检 + 链路冒烟**（本次新增）。
+- `bin/console.mjs`：**本地控制台**（连接/绑定解绑/工作区勾选），仅绑 127.0.0.1。
+- `src/core/workspaces.mjs`：工作区解析/校验（`allowedRoots` 可选上锁）。
+- `src/core/candidates.mjs`：候选工作区合并（天枢会话 cwd + 已配置 + 扫描）。
+- `src/commands.mjs`：微信命令层（工作区切换 + 会话管理）。
+- `src/core/config-file.mjs`：`config.local.json` 读写（原子写、只替换 workspaces 段）。
 - `src/core/chunk.mjs`：**长回复切分**（本次新增，纯函数 + 7 项单测）。
 - `src/channels/ilink.mjs`：**发送调速队列**（≥2s 最小间隔）+ context_token 回传 + 空消息防护。
 - `bin/ilink-login-web.mjs`：**浏览器扫码登录**（本次新增；终端字符版为 `bin/ilink-login.mjs`）。
