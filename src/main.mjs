@@ -11,6 +11,7 @@ import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { TianshuClient } from './core/tianshu-client.mjs'
 import { ChatSessionStore } from './core/sessions.mjs'
+import { chunkText } from './core/chunk.mjs'
 import { makeRegistry } from './core/channels.mjs'
 import { CliChannel } from './channels/cli.mjs'
 import { AcpChannel } from './channels/acp.mjs'
@@ -32,6 +33,10 @@ function loadConfig() {
 
 const TURN_TIMEOUT_MS = 5 * 60_000
 const POLL_MS = 700
+// 一轮回复收集完再发，而不是逐 text_delta 发：微信侧短时间收到十几条碎片会触发限流
+// （实测 sendmessage ret=-2 prepare failed）。超长回复按 CHUNK_CHARS 切分；
+// 发送节奏由各通道自己把控（IlinkChannel 有 ≥2s 的最小间隔调速队列）。
+const CHUNK_CHARS = 1500
 
 async function main() {
   const config = loadConfig()
@@ -55,11 +60,23 @@ async function main() {
   const policy = config.approvals?.policy ?? 'skip'
   const approvalMode = resolveApprovalMode(policy)
 
-  /** 同步等一轮回复：拉全量事件、去重、把文本增量/审批请求回给通道。 */
+  /** 同步等一轮回复：拉全量事件、去重，文本先累积，终态时整段（按需切分）回给通道。 */
   async function runTurn(sessionId, chatId, sendText, since, { policy, ask } = {}) {
     const seen = new Set(since ? since.map((e) => e.seq ?? e.ts ?? JSON.stringify(e)) : [])
     const deadline = Date.now() + TURN_TIMEOUT_MS
     let lastEmittedAt = Date.now()
+    let buffer = '' // 累积本轮的 text_delta，避免逐片发消息触发 IM 限流
+
+    async function flush() {
+      const full = buffer
+      buffer = ''
+      if (!full.trim()) return
+      const pieces = chunkText(full, CHUNK_CHARS)
+      for (const piece of pieces) {
+        await sendText(chatId, piece)
+      }
+    }
+
     while (Date.now() < deadline) {
       const events = await client.events(sessionId)
       const fresh = events.filter((e) => !seen.has(e.seq ?? e.ts ?? JSON.stringify(e)))
@@ -71,16 +88,20 @@ async function main() {
           continue
         }
         if (e.type === 'text_delta' && typeof e.data?.text === 'string') {
-          await sendText(chatId, e.data.text)
+          buffer += e.data.text
           lastEmittedAt = Date.now()
         }
       }
       const terminal = fresh.find((e) => e.type === 'turn_complete' || e.type === 'error' || e.type === 'aborted')
-      if (terminal) return { terminal: terminal.type, lastEmittedAt }
+      if (terminal) { await flush(); return { terminal: terminal.type, lastEmittedAt } }
       // 流已停但还没终态：再等一会；完全静默超时则返回
-      if (Date.now() - lastEmittedAt > 20_000 && fresh.length === 0) return { terminal: 'silent-timeout', lastEmittedAt }
+      if (Date.now() - lastEmittedAt > 20_000 && fresh.length === 0) {
+        await flush()
+        return { terminal: 'silent-timeout', lastEmittedAt }
+      }
       await new Promise((r) => setTimeout(r, POLL_MS))
     }
+    await flush()
     return { terminal: 'timeout', lastEmittedAt }
   }
 

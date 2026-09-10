@@ -5,16 +5,35 @@
 import * as ilink from '../core/ilink-client.mjs'
 import { Channel } from '../core/channels.mjs'
 
+// 两条发送之间的最小间隔（毫秒）。iLink 限流很敏感：实测短时间连发会返回
+// ret=-2 errmsg=prepare failed（且退避 30s 也未必恢复）。取值对齐参考实现
+// dsh-clawbot 的 sendIntervalMs=2000。所有发送（回复分块、审批问句）统一走调速队列。
+const SEND_INTERVAL_MS = 2000
+
 export class IlinkChannel extends Channel {
-  constructor({ client = ilink, creds, botAgent }) {
+  constructor({ client = ilink, creds, botAgent, sendIntervalMs = SEND_INTERVAL_MS }) {
     super('ilink')
     this.client = client
     this.creds = creds
     this.botAgent = botAgent
+    this.sendIntervalMs = sendIntervalMs
     this.pendingApproval = new Map() // chatId -> { resolve, timer }
     this.contextTokens = new Map() // chatId -> 最近一条入站消息的 context_token（回复时回传）
+    this.lastSendAt = 0
+    this.sendQueue = Promise.resolve()
     this.abort = new AbortController()
     this.cred = null
+  }
+
+  /** 串行调速：保证任意两次发送间隔 ≥ sendIntervalMs（并发调用也按队列排队）。 */
+  _paceSend() {
+    const slot = this.sendQueue.then(async () => {
+      const wait = this.lastSendAt + this.sendIntervalMs - Date.now()
+      if (wait > 0) await new Promise((r) => setTimeout(r, wait))
+      this.lastSendAt = Date.now()
+    })
+    this.sendQueue = slot.catch(() => {}) // 单次失败不断链
+    return slot
   }
 
   async start() {
@@ -72,6 +91,7 @@ export class IlinkChannel extends Channel {
 
   async sendText(chatId, text) {
     const contextToken = this.contextTokens.get(chatId)
+    await this._paceSend() // 先排队调速，再发
     try {
       const resp = await this.client.sendMessage({
         baseUrl: this.cred.baseurl, token: this.cred.bot_token, to: chatId, text,
