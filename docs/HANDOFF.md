@@ -35,7 +35,7 @@ tianshu-bot：天枢聊天桥，把 IM（微信 iLink/ClawBot、QQ 预留、本�
 - **【工作区 + 会话同步 + 控制台】企业级三件套**（对齐 ZCode「桌面端 / 手机 Remote / 微信 Bot 共同推进同一工作区任务」）：
   - **工作区 = 会话的 cwd**（天枢 serve 无独立 workspace 概念，`createSession` 的 `cwd` 即边界）。`src/core/workspaces.mjs`：以**指定路径**为主（`/ws C:\proj\x`），可选 `allowedRoots` 上锁（留空＝不限制）。
   - **会话同步**：桥不再只认自己建的会话。`/list` 调 `GET /sessions` 列**天枢侧全部会话**（含桌面端建的），`/use <序号|id前缀>` 走 `POST /sessions/:id/resume` 接入已有会话、工作区随会话走；`/new`/`/rename`/`/del`/`/status`/`/help`。`tianshu-client` 新增 `listSessions`/`getSession`/`resumeSession`/`patchSessionTitle`/`archiveSession`。
-  - **控制台**（`bin/console.mjs`，仅绑 127.0.0.1，默认 8899）：连接状态 + **扫码绑定/解绑**（未绑定时页面内出二维码并轮询；解绑删本机凭据）+ **候选工作区勾选**（默认只列「天枢中启用的」＝会话用过的 cwd + 已配置；家目录扫描收在开关后）+ 常用工作区别名。保存原子写回 `config.local.json`，**改完需重启 bot**。
+  - **控制台**（`bin/console.mjs`，仅绑 127.0.0.1，默认 8899）：连接状态 + **扫码绑定/解绑**（未绑定时页面内出二维码并轮询；解绑删本机凭据）+ **候选工作区勾选**（默认只列「天枢中启用的」＝会话用过的 cwd + 已配置；家目录扫描收在开关后；**全选**为三态、只作用当前可见列表）+ 常用工作区别名。保存原子写回 `config.local.json`，**改完需重启 bot**。
   - `sessions.mjs` 扩为 `chatId → { sessionId, cwd }`（兼容旧 JSONL）；`ilink-creds` 加 `clearCredentials()`（幂等，不动 updates 游标）。
 
 ## 验证证据（真实运行，非模拟）
@@ -76,6 +76,25 @@ node src/smoke.mjs --config config.local.json          # → ✓ 链路通（tur
 - **端口冲突**：`127.0.0.1:3100` 被 `tianshu-desktop.exe` 的 sidecar（沙箱 node，`D:\AIchat\Tianshu-3.13-sandbox\app\node-runtime`）占用——不要 kill 它，换端口即可。`config.example.json` 的默认 3100 需相应改成 3210。
 - **serve 需 token**：`RIVET_SERVER_TOKEN` 未设会 fail-closed 拒绝启动。
 - **模型 key**：不在 `.env`，在 rivet 自己的 home（详见「安全注意」）。
+
+## 本机当前实例（运行中）
+
+| 进程 | 端口 | 说明 |
+|---|---|---|
+| `rivet serve` | 3210 | `RIVET_HOME=C:/Users/11025/.rivet-bot`（复用 Tianshu 桌面已配的 key）、`RIVET_SERVER_TOKEN` 在 `C:/Users/11025/.rivet-serve-token` |
+| `node src/main.mjs` | — | 桥本体，ilink 通道；启动时读 `config.local.json` |
+| `node bin/console.mjs` | 8899 | 控制台（仅 127.0.0.1） |
+
+三者都是长驻进程，重启任一不影响另两个。**改了 `config.local.json`（控制台保存）必须重启桥才生效。**
+
+## 下一步：接入天枢 Harness
+
+当前形态是**独立进程 + `rivet serve` REST**（桥当"客户端"）。要更进一步，可选的两条路（待定，尚未动手）：
+
+1. **做成 harness 插件**：像参考实现 `dsh-clawbot` 那样跑在 harness 进程内（`export const name` + `inject: ['webServer','agents','tools','attachments']`，用 harness 的 `agents` 直接建会话、订阅 `session/event`），省掉 REST 往返，也能复用 harness 的面板/工具注册。代价是绑死 harness 版本。
+2. **提 PR 给 `huiliyi37/Tianshu-harness`**：把 iLink 通道 + 工作区/会话同步贡献上去（需先加 collaborator，用户此前说"不急"）。
+
+现状的优势是不挑 harness 版本、可独立部署；插件形态的优势是与 harness 生态贴合（面板、工具、事件流）。
 
 ## 遗留 / 待办（按优先级）
 
