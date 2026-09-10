@@ -91,6 +91,61 @@ test('answerIntervention POST /interventions/:rid/answer {decision}', async () =
   assert.deepEqual(JSON.parse(call.body), { decision: 'approve' })
 })
 
+test('listSessions GET /sessions，解析 { sessions }', async () => {
+  const fetchImpl = makeFetchImpl({ body: { sessions: [{ id: 'a' }, { id: 'b' }] } })
+  const client = new TianshuClient({ baseUrl: BASE, token: 'T', fetchImpl })
+  const list = await client.listSessions()
+  assert.equal(fetchImpl.calls[0].url, `${BASE}/sessions`)
+  assert.deepEqual(list.map((s) => s.id), ['a', 'b'])
+})
+
+test('listSessions includeArchived 带 query', async () => {
+  const fetchImpl = makeFetchImpl({ body: { sessions: [] } })
+  const client = new TianshuClient({ baseUrl: BASE, token: 'T', fetchImpl })
+  await client.listSessions({ includeArchived: true })
+  assert.equal(fetchImpl.calls[0].url, `${BASE}/sessions?includeArchived=true`)
+})
+
+test('listSessions 兼容裸数组', async () => {
+  const fetchImpl = makeFetchImpl({ body: [{ id: 'x' }] })
+  const client = new TianshuClient({ baseUrl: BASE, token: 'T', fetchImpl })
+  assert.deepEqual((await client.listSessions()).map((s) => s.id), ['x'])
+})
+
+test('resumeSession POST /sessions/:id/resume', async () => {
+  const fetchImpl = makeFetchImpl({ body: { resumed: true, model: 'm' } })
+  const client = new TianshuClient({ baseUrl: BASE, token: 'T', fetchImpl })
+  const r = await client.resumeSession('s1')
+  assert.equal(fetchImpl.calls[0].url, `${BASE}/sessions/s1/resume`)
+  assert.equal(r.resumed, true)
+})
+
+test('patchSessionTitle PATCH /sessions/:id {title}', async () => {
+  const fetchImpl = makeFetchImpl({ body: { id: 's1', title: '新名' } })
+  const client = new TianshuClient({ baseUrl: BASE, token: 'T', fetchImpl })
+  await client.patchSessionTitle('s1', '新名')
+  const call = fetchImpl.calls[0]
+  assert.equal(call.method, 'PATCH')
+  assert.equal(call.url, `${BASE}/sessions/s1`)
+  assert.deepEqual(JSON.parse(call.body), { title: '新名' })
+})
+
+test('archiveSession DELETE /sessions/:id', async () => {
+  const fetchImpl = makeFetchImpl({ body: { archived: true } })
+  const client = new TianshuClient({ baseUrl: BASE, token: 'T', fetchImpl })
+  await client.archiveSession('s1')
+  assert.equal(fetchImpl.calls[0].method, 'DELETE')
+  assert.equal(fetchImpl.calls[0].url, `${BASE}/sessions/s1`)
+})
+
+test('getSession GET /sessions/:id', async () => {
+  const fetchImpl = makeFetchImpl({ body: { id: 's1', cwd: '/p' } })
+  const client = new TianshuClient({ baseUrl: BASE, token: 'T', fetchImpl })
+  const rec = await client.getSession('s1')
+  assert.equal(fetchImpl.calls[0].url, `${BASE}/sessions/s1`)
+  assert.equal(rec.cwd, '/p')
+})
+
 test('非 2xx 抛错且携带 status 与 serve 错误信息', async () => {
   const fetchImpl = makeFetchImpl({ status: 401, body: { error: 'unauthorized' } })
   const client = new TianshuClient({ baseUrl: BASE, token: 'bad', fetchImpl })

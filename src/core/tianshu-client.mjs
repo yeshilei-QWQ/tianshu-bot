@@ -69,4 +69,35 @@ export class TianshuClient {
       decision,
     })
   }
+
+  /* ---------------- 会话管理（多端共同推进同一任务） ---------------- */
+
+  /**
+   * 列出天枢侧全部会话（含桌面端建的）。返回记录数组：
+   * { id, status, title, cwd, model, updatedAt, createdAt, lastSeq, ... }
+   */
+  async listSessions({ includeArchived = false } = {}) {
+    const d = await this.#req('GET', `/sessions${includeArchived ? '?includeArchived=true' : ''}`)
+    return Array.isArray(d) ? d : d?.sessions ?? []
+  }
+
+  /** 单个会话详情（含 cwd/title 等）。 */
+  async getSession(sessionId) {
+    return this.#req('GET', `/sessions/${sessionId}`)
+  }
+
+  /** 接入一个已存在的会话（resume）。返回 { resumed, model, switched, degraded, warning }。 */
+  async resumeSession(sessionId) {
+    return this.#req('POST', `/sessions/${sessionId}/resume`, {})
+  }
+
+  /** 重命名会话。serve 只接受 { title }。 */
+  async patchSessionTitle(sessionId, title) {
+    return this.#req('PATCH', `/sessions/${sessionId}`, { title })
+  }
+
+  /** 归档（软关闭）会话：会被 abort + 移出默认列表，数据仍在磁盘。 */
+  async archiveSession(sessionId) {
+    return this.#req('DELETE', `/sessions/${sessionId}`)
+  }
 }
