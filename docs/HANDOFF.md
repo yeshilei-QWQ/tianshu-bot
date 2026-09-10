@@ -110,6 +110,15 @@ node src/smoke.mjs --config config.local.json          # → ✓ 链路通（tur
 
 **开工前要定的**（还没定，别擅自假设）：走插件形态、还是给上游提 PR、还是只做接口适配；以及要不要把 `bin/console.mjs` 那套并进 harness 的 web 面板。
 
+**建议的开工第一步**（先出方案，别直接动形态）：
+
+1. 读 harness 的插件加载机制：`C:\Users\11025\Tianshu-harness\src\plugins\`（loader / installer / api）——搞清插件怎么被发现、`inject` 了哪些服务、生命周期是什么。
+2. 读参考实现 `dsh-clawbot` 的**完整**接入面（本会话只读了 `src/index.mjs` / `src/ilink.mjs`；还有 `src/panel.mjs`、`test/channel.test.mjs`、`cordis.patch.yml` 没看）——它是最贴近的样板。
+3. 评估**版本绑定风险**：本机跑的是 `tianshu-tui@3.17.0`，而克隆的源码是另一份快照；插件形态会绑版本，要确认升级路径。
+4. 产出一份可评审的方案（形态选择 + 改造面 + 迁移/回退路径）**再动手**。现有独立进程形态可继续跑，不被这次改造阻塞。
+
+> 若最终不做插件形态，本仓库现状（独立进程 + REST + 控制台）本身已是完整可用的交付物，不需要为了"接入"而回退功能。
+
 ## 已完成 / 已决策（用户 2026-09-11 拍板）
 
 以下都**不是待办**，是记录决策，避免下个会话重复提议：
