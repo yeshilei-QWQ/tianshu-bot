@@ -32,9 +32,21 @@ cp config.example.json config.local.json
 node src/main.mjs
 ```
 
+> 若只想先确认 serve 侧链路通不通，用冒烟脚本（见下），不必先扫码登录微信。
+
 ## 测试
 
-`npm test`（`node --test`）—— 23 项单测（approvals 6 + approval-flow 8 + ilink-client 9）。
+`npm test`（`node --test`）—— 39 项单测（approvals 6 + approval-flow 8 + ilink-client 10 + tianshu-client 9 + smoke 6）。
+
+## 链路自检（smoke）
+
+`src/smoke.mjs` 绕过 IM 通道，直接按桥的协议走一遍「建会话 → prompt → 收文本」，用来验证
+「消息 → 天枢 → 回复」的最后一公里（换机器 / 部署到云端后尤其有用）：
+
+```bash
+npm run smoke -- --dry     # 只做配置自检，不连 serve（无环境也能跑）
+npm run smoke              # 真连 serve 走一遍，退出码 0=通 / 1=链路失败 / 2=配置有问题
+```
 
 ## 安全
 
