@@ -12,6 +12,7 @@ export class IlinkChannel extends Channel {
     this.creds = creds
     this.botAgent = botAgent
     this.pendingApproval = new Map() // chatId -> { resolve, timer }
+    this.contextTokens = new Map() // chatId -> 最近一条入站消息的 context_token（回复时回传）
     this.abort = new AbortController()
     this.cred = null
   }
@@ -52,6 +53,8 @@ export class IlinkChannel extends Channel {
 
   _handleInbound(m) {
     const prompt = (m.text || '').trim() + (m.voiceText ? (m.text ? '\n' : '') + m.voiceText.trim() : '')
+    if (m.contextToken) this.contextTokens.set(m.from, m.contextToken)
+    console.log(`[ilink] 入站 from=${m.from} hasCtx=${Boolean(m.contextToken)} textLen=${prompt.length}`)
     const pending = this.pendingApproval.get(m.from)
     if (pending) {
       clearTimeout(pending.timer)
@@ -68,9 +71,19 @@ export class IlinkChannel extends Channel {
   }
 
   async sendText(chatId, text) {
-    await this.client.sendMessage({
-      baseUrl: this.cred.baseurl, token: this.cred.bot_token, to: chatId, text, botAgent: this.botAgent,
-    })
+    const contextToken = this.contextTokens.get(chatId)
+    try {
+      const resp = await this.client.sendMessage({
+        baseUrl: this.cred.baseurl, token: this.cred.bot_token, to: chatId, text,
+        contextToken, botAgent: this.botAgent,
+        onWarn: (m) => console.warn(`[ilink] ${m}`),
+      })
+      console.log(`[ilink] 发送 ok to=${chatId} ret=${resp?.ret ?? 0} hasCtx=${Boolean(contextToken)} textLen=${text.length}`)
+      return resp
+    } catch (err) {
+      console.error(`[ilink] 发送失败 to=${chatId} hasCtx=${Boolean(contextToken)}: ${err?.message ?? err}`)
+      throw err
+    }
   }
 
   async askQuestion(chatId, question) {
