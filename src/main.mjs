@@ -134,8 +134,12 @@ async function main() {
           store.set(chatId, sessionId)
           await ch.sendText(chatId, `（会话已建 ${sessionId}）`)
         }
+        // 关键：/events 返回整个会话的累积事件。必须在 prompt 之前取一次快照作为
+        // `since` 游标，否则每轮都会把历史所有 text_delta 当成新回复重发一遍
+        // （表现为回复超长、被切多条、触发 iLink 限流，且用户收到重复的历史内容）。
+        const before = await client.events(sessionId)
         await client.prompt(sessionId, text)
-        const { terminal } = await runTurn(sessionId, chatId, (c, t) => ch.sendText(c, t), [], {
+        const { terminal } = await runTurn(sessionId, chatId, (c, t) => ch.sendText(c, t), before, {
           policy,
           ask: (c, q) => ch.askQuestion(c, q),
         })
