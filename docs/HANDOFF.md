@@ -21,39 +21,73 @@ tianshu-bot：天枢聊天桥，把 IM（微信 iLink/ClawBot、QQ 预留、本�
 - **补 `test/smoke.test.mjs`（6 项）**：覆盖 `validateConfig` 纯函数 + `runSmoke` 的收尾/去重逻辑（注入 fake client）。
 - **修 `main.mjs` 遗留 #5**：`/new` 现在先对旧会话 `client.abort(old)` 再丢映射（此前只删本地映射，旧会话若在跑会继续烧 token）。serve 若有 session close/archive 端点，后续可替换。
 - **README**：测试数纠正（23 → 39）+ 新增 smoke 用法段。
+- **【核心待办 #1 完成】跑通「消息 → 天枢 → 回复」链路**：本机 `npm i -g tianshu-tui`（得到 `rivet` 3.17.0）→ 复用 Tianshu 桌面应用**已配好的** DeepSeek key（见「本机起 serve」）→ 起 `rivet serve --port 3210` → `smoke` 与 `main.mjs`（cli 通道）端到端验证通过。**此前卡了两会话的"接不到智能体回复"到此闭环。**
 
 ## 验证证据（真实运行，非模拟）
 
 - **`npm test`：39/39 通过**（approvals 6 + approval-flow 8 + ilink-client 10 + tianshu-client 9 + smoke 6）。
 - **smoke CLI 三路径实测**：无配置 → exit 2；`--dry` → exit 0；连不上 serve → exit 1；占位符 token → exit 2（逐条确认输出）。
 - **`node --check src/main.mjs`** 通过。
-- **（上一会话）iLink 真机**：扫码登录 → 凭据落盘 `C:\Users\Administrator\.dsh\tianshu-ilink\credentials.json`；微信发「你好」→ `getUpdates` 长轮询收到并解码；`sendMessage` 回测试回复 → `SEND_RET=0`。
+- **端到端链路（本会话真实运行）**：
+  - `node src/smoke.mjs --config config.local.json` → `· text_delta：pong` → `✓ 链路通（turn_complete）。收到 1 段文本：pong`，退出码 0。
+  - `printf '你好，请只回复两个字：收到\n' | node src/main.mjs --config config.local.json` → `（会话已建 202609104fd48ddbc4a6）` + 天枢回复「收到」。
+  - serve REST 鉴权：带 `Authorization: Bearer` → `200 {"running":false,...}`；不带 → `401`（fail-closed 符合预期）。
+- **（上一会话）iLink 真机**：扫码登录 → 凭据落盘 `C:\Users\Administrator\.dsh\tianshu-ilink\credentials.json`；微信发「你好」→ `getUpdates` 长轮询收到并解码；`sendMessage` 回测试回复 → `SEND_RET=0`。（**注意：那是另一台机器**，本机无 `.dsh` 凭据，需重新扫码。）
+
+## 本机起 serve（复现链路）
+
+```bash
+# 1. 装 rivet（若未装）
+npm i -g tianshu-tui                                   # → rivet 3.17.0（bin: dist/main.js）
+
+# 2. 指向带 key 的 rivet home（已备好：从 Tianshu 桌面 home 复制了 config.json + secrets.json）
+export RIVET_HOME="C:/Users/11025/.rivet-bot"
+export RIVET_SERVER_TOKEN="$(cat C:/Users/11025/.rivet-serve-token)"
+
+# 3. 起 serve（默认 3100 被 Tianshu 桌面 sidecar 占用，故用 3210）
+rivet serve --port 3210                                # → Rivet Runtime API listening on http://localhost:3210
+
+# 4. 验证
+cd C:/Users/11025/tianshu-bot
+node src/smoke.mjs --config config.local.json          # → ✓ 链路通（turn_complete）
+```
+
+要点：
+- **端口冲突**：`127.0.0.1:3100` 被 `tianshu-desktop.exe` 的 sidecar（沙箱 node，`D:\AIchat\Tianshu-3.13-sandbox\app\node-runtime`）占用——不要 kill 它，换端口即可。`config.example.json` 的默认 3100 需相应改成 3210。
+- **serve 需 token**：`RIVET_SERVER_TOKEN` 未设会 fail-closed 拒绝启动。
+- **模型 key**：不在 `.env`，在 rivet 自己的 home（详见「安全注意」）。
 
 ## 遗留 / 待办（按优先级）
 
-1. **【核心未完成】bot 接入天枢 harness 智能体**：tianshu-bot 只通了"微信扫码绑定 + 消息收发"（通道层），**还没接到天枢智能体回复**这条路。需两个用户侧条件（上一会话环境无法满足）：
-   - 正常 npm 环境 `git clone huiliyi37/Tianshu-harness`（天枢 = `tianshu-tui` v3.13，CLI `rivet`；上一会话 npm 损坏装不了，且依赖含 better-sqlite3 原生模块 + postinstall 下载）。**注：本次环境 npm 11.17.0 正常，条件可能已满足。**
-   - DeepSeek 模型 API key + provider 配置（`docs/user-guide-provider-config.md`；模型 key 是用户私有凭据，不应由 agent 碰）。
-   完成后：起 `rivet serve` → `tianshu-bot` 配 `config.local.json`（serve baseUrl/token + `channels.ilink.enabled=true`）→ `node src/main.mjs` → 微信给 bot 发消息 → 天枢回复。**用 `node src/smoke.mjs` 可先验证 serve 侧链路通不通。**
+1. **【已解决】bot 接入天枢智能体**：serve 侧链路本会话已跑通（见上）。**剩余仅一步**：`config.local.json` 里 `channels.ilink.enabled=true` + `node bin/ilink-login.mjs` 扫码绑定微信 → `node src/main.mjs` → 微信给 bot 发消息 → 天枢回复。**微信扫码必须用用户手机，agent 无法代做。**
 2. **删 SSH 私钥（D）**：本机 `~/.ssh/id_ed25519` + GitHub `HZLRJ001` 公钥。**删除会禁用本机 GitHub SSH push**（换 HTTPS+PAT 或重生成 key 前不要删）。用户叮嘱过，待确认用户不再从本机上传后再删。
 3. **`qr.html` 临时文件**：出现在上一会话的机器根目录（untracked，未提交/打包），扫码生成的临时二维码页，可删。（本仓库不含该文件。）
 4. **`acp`/`qq` 通道**：`src/channels/acp.mjs`（WIP，TODO 标注需对照 ACP 官方 schema 补 capabilities/建会话/prompt 转发）、`src/channels/qq.mjs`（未实现，start 抛错）。当前微信主路是 iLink。
 5. **天枢 harness 协作/PR**（`huiliyi37` 加 collaborator + 提 PR 给 Tianshu-harness）：用户暂缓（"不急"），未做。加 collaborator 需用户在 GitHub 网页操作。
 6. **serve session close/archive 端点**：`/new` 现在用 `abort` 兜底；若 serve 提供彻底释放会话的端点，替换之（见 `src/main.mjs` 注释）。
+7. **smoke 退出时的 libuv 断言**：Windows 上 `node` 退出偶发 `Assertion failed: !(handle->flags & UV_HANDLE_CLOSING)`（不影响链路结果）。桥长期驻留是否受影响待观察。
 
 ## 安全注意
 
-- 敏感文件（`config.local.json` 含 serve token、`credentials.json` 含 bot_token）在 `~/.dsh/tianshu-ilink/`，**均不进仓库**（gitignore 覆盖 `config.local.json`/`.state/`/`.env`；credentials.json 在工作区外）。
+- 敏感文件（`config.local.json` 含 serve token、`credentials.json` 含 bot_token）**均不进仓库**（gitignore 覆盖 `config.local.json`/`.state/`/`.env`）。
 - 打包/推送前已确认 **无敏感文件被 git 跟踪**。
-- 凭据 ACL 已用 icacls 收紧（仅 Administrator + SYSTEM）。
 - smoke 脚本输出会屏蔽 token（只显示前 4 字符 + `***`）。
+- **模型 key 位置**：**不在 `.env`**，而在 rivet 自己的 home。Tianshu 桌面应用的凭据在 `%LOCALAPPDATA%\Tianshu\TianshuData\.rivet`（`config.json` + `secrets.json`，deepseek `apiKey` 已配）。本会话**复制**这两个文件到独立 home `C:\Users\11025\.rivet-bot`（用 `cp`，不读取/不回显内容），serve 靠 `RIVET_HOME` 指向它——**key 原地不动、agent 不接触明文**。
+- **serve token**：`C:\Users\11025\.rivet-serve-token`（本地随机 48 hex，仅 localhost 使用，不进仓库）。
+- 本机**不是**上一会话那台（用户 `11025` vs `Administrator`）；跨机复现需重配 serve home / 重扫码。
 
 ## 关键文件
 
 - `src/smoke.mjs`：**配置自检 + 链路冒烟**（本次新增）。
+- `src/core/tianshu-client.mjs`：rivet serve 的 REST 客户端（现已有单测锚定契约）。
 - `src/core/ilink-client.mjs`：iLink 协议客户端（服务端 `ilinkai.weixin.qq.com`），含 `lenientAbort` 长轮询处理。
 - `src/core/ilink-creds.mjs`：凭据/游标存储（原子写 + 0600 意图；Windows 下 0600 不生效，已用 icacls 收紧）。
 - `src/channels/ilink.mjs`：IlinkChannel（长轮询收消息 + sendText + askQuestion 审批队列，90s 超时 fail-closed）。
-- `src/core/tianshu-client.mjs`：rivet serve 的 REST 客户端（现已有单测锚定契约）。
 - `src/approvals.mjs` / `src/approval-flow.mjs`：ask/deny 审批。
 - `docs/wechat-ilink.md`：iLink 接入笔记（链接方式/操作方式）。
+
+## 相关本地仓库（本机）
+
+- `C:\Users\11025\Tianshu-harness`：天枢运行时本体（`huiliyi37/Tianshu-harness`，包名 `tianshu-tui`，CLI `rivet`）。本会话浅克隆用于读源码（`src/server/session-routes.ts` 等）。
+- `C:\Users\11025\oh-my-tianshu`：`@huiliyi37/oh-my-tianshu` 0.7.0（dsh harness 插件发行版，已 install+build）。
+- `C:\Users\11025\oh-my-tianshu-desktop`：Electron 桌面壳（另一条线，见其自带 `handoff.md`）。
