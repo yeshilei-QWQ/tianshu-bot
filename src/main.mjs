@@ -88,7 +88,12 @@ async function main() {
     ch.setHandler(async (chatId, text) => {
       try {
         if (text === '/new') {
-          if (store.get(chatId)) { /* TODO: 旧会话 close/archive */ }
+          const old = store.get(chatId)
+          if (old) {
+            // 旧会话先 abort，确保其 runTurn 停止后再丢弃映射（否则旧会话可能仍在烧 token）。
+            // TODO: 若 serve 后续提供 session close/archive 端点，改用端点彻底释放会话资源。
+            try { await client.abort(old) } catch { /* 会话可能已结束/不存在，忽略 */ }
+          }
           store.delete(chatId)
           await ch.sendText(chatId, '（已开新会话）')
           return
