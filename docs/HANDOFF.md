@@ -87,14 +87,28 @@ node src/smoke.mjs --config config.local.json          # → ✓ 链路通（tur
 
 三者都是长驻进程，重启任一不影响另两个。**改了 `config.local.json`（控制台保存）必须重启桥才生效。**
 
-## 下一步：接入天枢 Harness
+## 下一步：接入 Tianshu-harness（**已定方向，尚未开工**）
 
-当前形态是**独立进程 + `rivet serve` REST**（桥当"客户端"）。要更进一步，可选的两条路（待定，尚未动手）：
+用户明确：**目标是接入 `huiliyi37/Tianshu-harness`**，但**不急着开工**。所以现状保持不动，这段只是把方向与已知约束记下来，别让下个会话误读成"已决定改造"。
 
-1. **做成 harness 插件**：像参考实现 `dsh-clawbot` 那样跑在 harness 进程内（`export const name` + `inject: ['webServer','agents','tools','attachments']`，用 harness 的 `agents` 直接建会话、订阅 `session/event`），省掉 REST 往返，也能复用 harness 的面板/工具注册。代价是绑死 harness 版本。
-2. **提 PR 给 `huiliyi37/Tianshu-harness`**：把 iLink 通道 + 工作区/会话同步贡献上去（需先加 collaborator，用户此前说"不急"）。
+**已核实的相关事实**（2026-09-11）：
 
-现状的优势是不挑 harness 版本、可独立部署；插件形态的优势是与 harness 生态贴合（面板、工具、事件流）。
+- `Tianshu-harness` = 包名 `tianshu-tui`，bin 是 `rivet`（`dist/main.js`），本机已浅克隆到 `C:\Users\11025\Tianshu-harness`。它是 monorepo（`apps/` + `packages/`），天枢 = dsh harness + 插件组。
+- 本机全局装的是 npm 包 `tianshu-tui@3.17.0`（`npm i -g`），**不是**从上面那份源码跑的——`rivet serve` 用的就是它。
+- serve 侧会话/工作区相关端点：`POST /sessions`（收 `cwd`）、`GET /sessions`、`POST /sessions/:id/resume`、`PATCH /sessions/:id`（收 `{title}`）、`DELETE /sessions/:id`（归档）、`GET /sessions/:id/events`（**累积**语义）。协议参考源码 `src/server/session-routes.ts`。
+- **没有独立的 workspace 概念**：会话的 `cwd` 就是工作区边界（`validatePath(rec.cwd, …)`）；`agent.permissions` 只有 `allow/deny/bash` 与**放宽**用的 `additionalReadDirs/additionalWriteDirs`；`createSession` 不校验 `cwd`。
+- 插件形态的先例是参考实现 `dsh-clawbot`（`export const name` + `inject: ['webServer','agents','tools','attachments']`，跑在 harness 进程内，用 harness 的 `agents` 建会话、订阅 `session/event`）。
+
+**当前形态 vs 接入后**：
+
+| | 现在 | 接入 harness 后（若走插件） |
+|---|---|---|
+| 运行位置 | 独立进程 | harness 进程内 |
+| 与内核通信 | REST + 轮询 events | 直接调 `agents` / 订阅事件 |
+| 依赖 | 不挑 harness 版本 | 绑 harness 版本 |
+| 可复用 | — | 面板、工具注册、事件流 |
+
+**开工前要定的**（还没定，别擅自假设）：走插件形态、还是给上游提 PR、还是只做接口适配；以及要不要把 `bin/console.mjs` 那套并进 harness 的 web 面板。
 
 ## 遗留 / 待办（按优先级）
 
