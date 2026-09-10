@@ -45,6 +45,14 @@ export function scanDirs(root = homedir(), { readdir = readdirSync, max = SCAN_M
   return out.sort((a, b) => a.localeCompare(b))
 }
 
+/** 「全选」三态判定（纯函数，可单测）。total=0 时都不亮。 */
+export function computeCheckAllState(checkedCount, total) {
+  return {
+    checked: total > 0 && checkedCount === total,
+    indeterminate: checkedCount > 0 && checkedCount < total,
+  }
+}
+
 /** 控制台页面（纯函数，可单测）。 */
 export function buildConsoleHtml() {
   return `<!doctype html>
@@ -105,6 +113,9 @@ export function buildConsoleHtml() {
     <div class="row">
       <label><input type="checkbox" id="unrestricted"> 不限制——任意存在的目录都能当工作区</label>
     </div>
+    <div class="row">
+      <label><input type="checkbox" id="checkAll"> 全选（只作用于当前可见的列表）</label>
+    </div>
     <div class="list" id="candList"></div>
     <div class="row" style="margin-top:10px">
       <label><input type="checkbox" id="showScan"> 显示家目录扫描结果（默认只列「天枢中启用的工作区」）</label>
@@ -127,6 +138,7 @@ export function buildConsoleHtml() {
 
 <script>
 const q = (s) => document.querySelector(s);
+${computeCheckAllState.toString()}
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 
 async function refresh() {
@@ -151,8 +163,15 @@ async function refresh() {
   (s.scannedCandidates || []).forEach((c) => scanList.appendChild(candRow(c)));
   q('#showScan').onchange = (e) => {
     scanList.style.display = e.target.checked ? 'block' : 'none';
+    syncCheckAll();
   };
   scanList.style.display = q('#showScan').checked ? 'block' : 'none';
+  q('#candList').onchange = syncCheckAll;
+  q('#checkAll').onchange = (e) => {
+    visibleBoxes().forEach((b) => { b.checked = e.target.checked; });
+    syncCheckAll();
+  };
+  syncCheckAll();
 
   const wl = q('#wsList');
   wl.innerHTML = '';
@@ -217,6 +236,21 @@ async function pollLogin() {
     loginState = null; hint.textContent = '二维码已过期，重新申请…'; startLogin(); return;
   }
   loginTimer = setTimeout(pollLogin, 1500);
+}
+
+function visibleBoxes() {
+  const boxes = [...document.querySelectorAll('#candList input[type=checkbox]')];
+  if (q('#showScan').checked) boxes.push(...document.querySelectorAll('#scanList input[type=checkbox]'));
+  return boxes;
+}
+
+/** 同步「全选」框的三态（全勾/全不勾/部分勾）。 */
+function syncCheckAll() {
+  const boxes = visibleBoxes();
+  const all = q('#checkAll');
+  const st = computeCheckAllState(boxes.filter((b) => b.checked).length, boxes.length);
+  all.checked = st.checked;
+  all.indeterminate = st.indeterminate;
 }
 
 function candRow(c) {

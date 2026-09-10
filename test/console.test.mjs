@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, writeFileSync, mkdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { handleApi, buildConsoleHtml, scanDirs } from '../bin/console.mjs'
+import { handleApi, buildConsoleHtml, scanDirs, computeCheckAllState } from '../bin/console.mjs'
 
 const tmpCfg = (workspaces) => {
   const f = join(mkdtempSync(join(tmpdir(), 'tbot-console-')), 'config.local.json')
@@ -179,10 +179,54 @@ test('scanDirs 根不存在时返回空数组不抛', () => {
   assert.deepEqual(scanDirs(join(tmpdir(), '__nope__' + Date.now())), [])
 })
 
-test('页面 HTML 含：连接 / 工作区 / 不限制 / 别名', () => {
+test('全选后一次提交多个根，往返一致', async () => {
+  const f = tmpCfg({ list: [], allowedRoots: [] })
+  const many = Array.from({ length: 30 }, (_, i) => `C:/Users/11025/dir${i}`)
+  const out = await handleApi({
+    path: '/api/workspaces', method: 'POST',
+    body: { unrestricted: false, allowedRoots: many, list: [] }, deps: deps(f),
+  })
+  assert.equal(out.body.ok, true)
+  assert.equal(out.body.workspaces.allowedRoots.length, 30)
+  const after = await state(f)
+  assert.deepEqual(after.body.workspaces.allowedRoots, many)
+  assert.equal(after.body.workspaces.unrestricted, false)
+})
+
+test('computeCheckAllState 三态', () => {
+  assert.deepEqual(computeCheckAllState(0, 0), { checked: false, indeterminate: false })
+  assert.deepEqual(computeCheckAllState(0, 3), { checked: false, indeterminate: false })
+  assert.deepEqual(computeCheckAllState(1, 3), { checked: false, indeterminate: true })
+  assert.deepEqual(computeCheckAllState(3, 3), { checked: true, indeterminate: false })
+})
+
+test('页面里跑的正是被测的那份 computeCheckAllState（源码注入，非副本）', () => {
+  const html = buildConsoleHtml()
+  assert.match(html, /computeCheckAllState\(boxes\.filter/)
+  // 注入的是同一份实现：页面里应能看到其函数体特征
+  assert.match(html, /function computeCheckAllState\(checkedCount, total\)/)
+})
+
+test('页面 HTML 含全选的联动逻辑（只作用可见列表）', () => {
+  const html = buildConsoleHtml()
+  assert.match(html, /id="checkAll"/)
+  assert.match(html, /function visibleBoxes/)
+  assert.match(html, /indeterminate/)
+})
+
+test('页面 HTML 含：连接 / 工作区 / 不限制 / 全选 / 别名', () => {
   const html = buildConsoleHtml()
   assert.match(html, /连接/)
   assert.match(html, /工作区/)
   assert.match(html, /不限制/)
+  assert.match(html, /全选/)
   assert.match(html, /常用工作区别名/)
+})
+
+test('页面 HTML 含全选的联动逻辑（三态同步 + 只作用可见列表）', () => {
+  const html = buildConsoleHtml()
+  assert.match(html, /id="checkAll"/)
+  assert.match(html, /function visibleBoxes/)
+  assert.match(html, /function syncCheckAll/)
+  assert.match(html, /indeterminate/)
 })
