@@ -23,7 +23,8 @@ QQ(占位) ────────────┘       每联系人一个天�
 npm install
 
 # 2. 微信扫码登录 → 凭据存 ~/.dsh/tianshu-ilink/credentials.json
-node bin/ilink-login.mjs
+node bin/ilink-login.mjs        # 终端字符二维码
+node bin/ilink-login-web.mjs    # 同上，但渲染成 HTML 页面由浏览器显示（更好扫 / 便于异地）
 
 # 3. 配置（填 serve 地址/token + channels.ilink.enabled=true）
 cp config.example.json config.local.json
