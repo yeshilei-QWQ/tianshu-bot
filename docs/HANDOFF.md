@@ -98,6 +98,7 @@ node src/smoke.mjs --config config.local.json          # → ✓ 链路通（tur
 - serve 侧会话/工作区相关端点：`POST /sessions`（收 `cwd`）、`GET /sessions`、`POST /sessions/:id/resume`、`PATCH /sessions/:id`（收 `{title}`）、`DELETE /sessions/:id`（归档）、`GET /sessions/:id/events`（**累积**语义）。协议参考源码 `src/server/session-routes.ts`。
 - **没有独立的 workspace 概念**：会话的 `cwd` 就是工作区边界（`validatePath(rec.cwd, …)`）；`agent.permissions` 只有 `allow/deny/bash` 与**放宽**用的 `additionalReadDirs/additionalWriteDirs`；`createSession` 不校验 `cwd`。
 - 插件形态的先例是参考实现 `dsh-clawbot`（`export const name` + `inject: ['webServer','agents','tools','attachments']`，跑在 harness 进程内，用 harness 的 `agents` 建会话、订阅 `session/event`）。
+- **权限已就位（2026-09-11 查证）**：`yeshilei-QWQ` 在 `huiliyi37/Tianshu-harness` 里**已有 `write` 权限**（无待接受邀请），可直接开分支提 PR——**不需要再走"加 collaborator"那一步**。上游另有 `HarriethWKk` / `KinoGao` / `liuwanwan1`（write），是多人项目，PR 属正常路径。反向看：`huiliyi37` 在 `tianshu-bot` / `oh-my-tianshu-desktop`（write）与 `tianshu-ide`（admin）也都有权限。
 
 **当前形态 vs 接入后**：
 
