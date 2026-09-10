@@ -1,0 +1,54 @@
+// test/ilink-creds.test.mjs — 凭据存储单测（含解绑）
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { mkdtempSync, existsSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { createStore, resolveStateDir } from '../src/core/ilink-creds.mjs'
+
+const tmpDir = () => mkdtempSync(join(tmpdir(), 'tbot-creds-'))
+
+test('save → load 往返', () => {
+  const store = createStore(tmpDir())
+  store.saveCredentials({ bot_token: 'BT', baseurl: 'https://x' })
+  assert.equal(store.loadCredentials().bot_token, 'BT')
+})
+
+test('load 无文件时返回 null', () => {
+  assert.equal(createStore(tmpDir()).loadCredentials(), null)
+})
+
+test('clearCredentials 删除凭据并返回 true', () => {
+  const dir = tmpDir()
+  const store = createStore(dir)
+  store.saveCredentials({ bot_token: 'BT' })
+  assert.equal(store.clearCredentials(), true)
+  assert.equal(store.loadCredentials(), null)
+  assert.equal(existsSync(join(dir, 'credentials.json')), false)
+})
+
+test('clearCredentials 无凭据时返回 false（幂等）', () => {
+  const store = createStore(tmpDir())
+  assert.equal(store.clearCredentials(), false)
+  assert.equal(store.clearCredentials(), false)
+})
+
+test('解绑不影响 updates 游标', () => {
+  const dir = tmpDir()
+  const store = createStore(dir)
+  store.saveCredentials({ bot_token: 'BT' })
+  store.saveBuf('buf-1')
+  store.clearCredentials()
+  assert.equal(store.loadBuf(), 'buf-1')
+})
+
+test('坏 JSON 按无凭据处理（不抛）', () => {
+  const dir = tmpDir()
+  writeFileSync(join(dir, 'credentials.json'), '{bad')
+  assert.equal(createStore(dir).loadCredentials(), null)
+})
+
+test('resolveStateDir 优先显式值', () => {
+  const dir = tmpDir()
+  assert.equal(resolveStateDir(dir), dir)
+})

@@ -20,6 +20,8 @@ import { homedir } from 'node:os'
 import { readConfig, patchWorkspaces, normalizeWorkspaces } from '../src/core/config-file.mjs'
 import { mergeCandidates } from '../src/core/candidates.mjs'
 import { createStore as createIlinkStore } from '../src/core/ilink-creds.mjs'
+import * as ilinkClient from '../src/core/ilink-client.mjs'
+import { qrSvg } from './ilink-login-web.mjs'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 const ROOT = join(__dirname, '..')
@@ -83,6 +85,8 @@ export function buildConsoleHtml() {
   .list { max-height:340px; overflow:auto; border:1px solid #e2f0e8; border-radius:10px;
           padding:10px 12px; background:#fff; }
   .muted { opacity:.55; }
+  .qr { display:inline-block; padding:10px; background:#fff; border-radius:12px;
+        border:1px solid #e2f0e8; }
 </style>
 </head>
 <body>
@@ -93,6 +97,7 @@ export function buildConsoleHtml() {
   <div class="card">
     <h2>连接</h2>
     <div class="status" id="conn">加载中…</div>
+    <div id="bindArea" style="margin-top:14px"></div>
   </div>
 
   <div class="card">
@@ -101,8 +106,12 @@ export function buildConsoleHtml() {
       <label><input type="checkbox" id="unrestricted"> 不限制——任意存在的目录都能当工作区</label>
     </div>
     <div class="list" id="candList"></div>
+    <div class="row" style="margin-top:10px">
+      <label><input type="checkbox" id="showScan"> 显示家目录扫描结果（默认只列「天枢中启用的工作区」）</label>
+    </div>
+    <div class="list" id="scanList" style="display:none;margin-top:8px"></div>
     <p class="hint">勾选 = 允许作工作区（只有勾中目录及其子目录能开工作区）。取消「不限制」后按勾选生效；<br>
-       不勾任何一项等于禁止所有目录。候选来自：天枢会话用过的目录、已有配置、家目录扫描。</p>
+       不勾任何一项等于禁止所有目录。默认候选 = 天枢会话用过的目录 + 已配置的。</p>
   </div>
 
   <div class="card">
@@ -134,19 +143,89 @@ async function refresh() {
 
   const list = q('#candList');
   list.innerHTML = '';
-  if (!s.candidates.length) list.innerHTML = '<div style="color:#4b6b5e;font-size:13px">（没有候选项）</div>';
-  s.candidates.forEach((c) => {
-    const row = document.createElement('div');
-    row.className = 'row';
-    row.innerHTML = '<label><input type="checkbox" ' + (c.checked ? 'checked' : '') +
-      ' data-path="' + esc(c.path) + '"><span>' + esc(c.path) + '</span></label>' +
-      '<span class="tag">' + esc((c.sourceLabels || []).join(' / ')) + '</span>';
-    list.appendChild(row);
-  });
+  if (!s.candidates.length) list.innerHTML = '<div style="color:#4b6b5e;font-size:13px">（天枢里还没有启用过的工作区）</div>';
+  s.candidates.forEach((c) => list.appendChild(candRow(c)));
+
+  const scanList = q('#scanList');
+  scanList.innerHTML = '';
+  (s.scannedCandidates || []).forEach((c) => scanList.appendChild(candRow(c)));
+  q('#showScan').onchange = (e) => {
+    scanList.style.display = e.target.checked ? 'block' : 'none';
+  };
+  scanList.style.display = q('#showScan').checked ? 'block' : 'none';
 
   const wl = q('#wsList');
   wl.innerHTML = '';
   (s.workspaces.list || []).forEach((w) => addAlias(w.name, w.cwd));
+
+  renderBind(s);
+}
+
+// ── 绑定 / 解绑 ─────────────────────────────────────────────
+let loginState = null;
+let loginTimer = null;
+
+function renderBind(s) {
+  const area = q('#bindArea');
+  if (loginTimer) { clearTimeout(loginTimer); loginTimer = null; }
+  loginState = null;
+  if (s.ilink.bound) {
+    const when = s.ilink.loggedInAt ? new Date(s.ilink.loggedInAt).toLocaleString() : '';
+    area.innerHTML = '<button class="ghost mini" id="unbindBtn">解绑微信</button>' +
+      (when ? ' <span style="font-size:12px;color:#4b6b5e">绑定于 ' + esc(when) + '</span>' : '') +
+      '<p class="hint">解绑会删除本机凭据（credentials.json），之后需重新扫码才能再用。' +
+      'bot 进程需重启才会感知到解绑。</p>';
+    q('#unbindBtn').onclick = async () => {
+      if (!confirm('确定解绑微信？将删除本机凭据，需重新扫码。')) return;
+      const r = await (await fetch('/api/ilink/unbind', { method: 'POST' })).json();
+      alert(r.ok ? (r.removed ? '已解绑（凭据已删除）' : '此前就没有凭据') : ('解绑失败：' + r.error));
+      refresh();
+    };
+    return;
+  }
+  area.innerHTML = '<button id="bindBtn">扫码绑定微信</button>' +
+    '<div id="qrBox" style="margin-top:14px"></div><p class="hint" id="qrHint"></p>';
+  q('#bindBtn').onclick = startLogin;
+}
+
+async function startLogin() {
+  const box = q('#qrBox'), hint = q('#qrHint');
+  hint.textContent = '正在申请二维码…';
+  box.innerHTML = '';
+  const r = await (await fetch('/api/ilink/login/start', { method: 'POST' })).json();
+  if (!r.ok) { hint.textContent = '✗ ' + r.error; return; }
+  loginState = { qrcode: r.qrcode, verifyCode: '', baseUrl: null };
+  box.innerHTML = '<div class="qr">' + r.svg + '</div>';
+  hint.textContent = '手机微信 → 设置 → 插件 → ClawBot → 扫上面的二维码';
+  loginTimer = setTimeout(pollLogin, 1500);
+}
+
+async function pollLogin() {
+  if (!loginState) return;
+  const hint = q('#qrHint');
+  const r = await (await fetch('/api/ilink/login/poll', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(loginState),
+  })).json();
+  if (!r.ok) { hint.textContent = '✗ ' + r.error; return; }
+  if (r.redirectHost) loginState.baseUrl = 'https://' + r.redirectHost;
+  if (r.status === 'confirmed') { loginState = null; hint.textContent = '✓ 绑定成功（重启 bot 后生效）'; refresh(); return; }
+  if (r.status === 'scaned') hint.textContent = '已扫码，请在手机上确认…';
+  else if (r.status === 'need_verifycode') {
+    const code = prompt('手机微信上显示了数字验证码，请填在这里：');
+    if (code) loginState.verifyCode = code.trim();
+  } else if (r.status === 'expired') {
+    loginState = null; hint.textContent = '二维码已过期，重新申请…'; startLogin(); return;
+  }
+  loginTimer = setTimeout(pollLogin, 1500);
+}
+
+function candRow(c) {
+  const row = document.createElement('div');
+  row.className = 'row';
+  row.innerHTML = '<label><input type="checkbox" ' + (c.checked ? 'checked' : '') +
+    ' data-path="' + esc(c.path) + '"><span>' + esc(c.path) + '</span></label>' +
+    '<span class="tag">' + esc((c.sourceLabels || []).join(' / ')) + '</span>';
+  return row;
 }
 
 function addAlias(name = '', cwd = '') {
@@ -163,7 +242,7 @@ function addAlias(name = '', cwd = '') {
 
 function collect() {
   const unrestricted = q('#unrestricted').checked;
-  const allowedRoots = unrestricted ? [] : [...document.querySelectorAll('#candList input[type=checkbox]')]
+  const allowedRoots = unrestricted ? [] : [...document.querySelectorAll('#candList input[type=checkbox], #scanList input[type=checkbox]')]
     .filter((cb) => cb.checked).map((cb) => cb.dataset.path);
   const list = [];
   document.querySelectorAll('#wsList .row').forEach((row) => {
@@ -191,7 +270,7 @@ refresh();
 
 /** 处理 API 请求（纯逻辑，可单测）。返回 { status, body }。 */
 export async function handleApi({ path, method, body, deps }) {
-  const { configFile, port, probeServe, probeIlink, probeSessionCwds, scan } = deps
+  const { configFile, port, probeServe, probeIlink, probeSessionCwds, scan, ilinkLogin } = deps
   if (path === '/api/state' && method === 'GET') {
     let cfg = {}
     let configError = null
@@ -200,18 +279,29 @@ export async function handleApi({ path, method, body, deps }) {
     const [ilink, serve, sessionCwds] = await Promise.all([
       probeIlink(cfg), probeServe(cfg), probeSessionCwds(cfg),
     ])
-    const { unrestricted, candidates } = mergeCandidates({
+    // 默认只列「天枢中启用的工作区」：会话用过的 cwd + 已配置的。
+    // 家目录扫描结果单独给（scannedCandidates），由页面开关决定是否显示。
+    const enabled = mergeCandidates({
+      configured: workspaces.list,
+      sessionCwds,
+      allowedRoots: workspaces.allowedRoots,
+    })
+    const scannedAll = mergeCandidates({
       configured: workspaces.list,
       sessionCwds,
       scanned: scan(),
       allowedRoots: workspaces.allowedRoots,
     })
+    const enabledPaths = new Set(enabled.candidates.map((c) => c.path))
+    const scannedCandidates = scannedAll.candidates.filter((c) => !enabledPaths.has(c.path))
     return {
       status: 200,
       body: {
         configFile, port, configError,
-        ilink, serve, candidates,
-        workspaces: { ...workspaces, unrestricted },
+        ilink, serve,
+        candidates: enabled.candidates,
+        scannedCandidates,
+        workspaces: { ...workspaces, unrestricted: enabled.unrestricted },
       },
     }
   }
@@ -221,6 +311,35 @@ export async function handleApi({ path, method, body, deps }) {
       const allowedRoots = input.unrestricted ? [] : input.allowedRoots
       const { workspaces } = patchWorkspaces(configFile, { list: input.list, allowedRoots })
       return { status: 200, body: { ok: true, workspaces } }
+    } catch (err) {
+      return { status: 200, body: { ok: false, error: err?.message ?? String(err) } }
+    }
+  }
+
+  // ── bot 绑定 / 解绑 ────────────────────────────────────────────────
+  if (path === '/api/ilink/login/start' && method === 'POST') {
+    try {
+      const r = await ilinkLogin.start()
+      return { status: 200, body: { ok: true, ...r } }
+    } catch (err) {
+      return { status: 200, body: { ok: false, error: err?.message ?? String(err) } }
+    }
+  }
+  if (path === '/api/ilink/login/poll' && method === 'POST') {
+    try {
+      const input = body && typeof body === 'object' ? body : {}
+      const r = await ilinkLogin.poll({
+        qrcode: input.qrcode, verifyCode: input.verifyCode, baseUrl: input.baseUrl,
+      })
+      return { status: 200, body: { ok: true, ...r } }
+    } catch (err) {
+      return { status: 200, body: { ok: false, error: err?.message ?? String(err) } }
+    }
+  }
+  if (path === '/api/ilink/unbind' && method === 'POST') {
+    try {
+      const r = await ilinkLogin.unbind()
+      return { status: 200, body: { ok: true, ...r } }
     } catch (err) {
       return { status: 200, body: { ok: false, error: err?.message ?? String(err) } }
     }
@@ -242,8 +361,50 @@ async function main() {
   const probeIlink = async (cfg) => {
     try {
       const store = createIlinkStore(cfg.channels?.ilink?.stateDir ?? './.state')
-      return { bound: Boolean(store.loadCredentials()?.bot_token) }
+      const cred = store.loadCredentials()
+      return {
+        bound: Boolean(cred?.bot_token),
+        loggedInAt: cred?.loggedInAt ?? null,
+        ilinkUserId: cred?.ilink_user_id ?? null,
+      }
     } catch { return { bound: false } }
+  }
+
+  // 登录/解绑：读配置拿 stateDir，凭据读写走 ilink-creds（与 bot 同一份）。
+  const loadCfg = () => { try { return readConfig(configFile) } catch { return {} } }
+  const credsStore = () => createIlinkStore(loadCfg().channels?.ilink?.stateDir ?? './.state')
+  const ilinkLogin = {
+    start: async () => {
+      const store = credsStore()
+      const existing = store.loadCredentials()
+      const resp = await ilinkClient.fetchQRCode({
+        localTokenList: existing?.bot_token ? [existing.bot_token] : [],
+      })
+      const qrcode = resp?.qrcode
+      const qrUrl = resp?.qrcode_img_content
+      if (!qrcode || !qrUrl) throw new Error(`get_bot_qrcode 响应缺字段：${JSON.stringify(resp).slice(0, 200)}`)
+      return { qrcode, qrUrl, svg: qrSvg(qrUrl) }
+    },
+    poll: async ({ qrcode, verifyCode, baseUrl }) => {
+      const store = credsStore()
+      const st = await ilinkClient.pollQRStatus({
+        baseUrl: baseUrl || ilinkClient.DEFAULT_BASE_URL, qrcode, verifyCode,
+      })
+      const status = st?.status
+      if (status === 'confirmed') {
+        const token = st.bot_token ?? st.token
+        if (!token) throw new Error('确认响应缺 bot_token')
+        store.saveCredentials({
+          bot_token: token,
+          baseurl: st.baseurl ?? baseUrl ?? ilinkClient.DEFAULT_BASE_URL,
+          ilink_bot_id: st.ilink_bot_id,
+          ilink_user_id: st.ilink_user_id,
+          loggedInAt: Date.now(),
+        })
+      }
+      return { status, redirectHost: st?.redirect_host ?? null, saved: status === 'confirmed' }
+    },
+    unbind: async () => ({ removed: credsStore().clearCredentials() }),
   }
   const probeServe = async (cfg) => {
     const baseUrl = cfg.serve?.baseUrl
@@ -289,7 +450,7 @@ async function main() {
       }
       const out = await handleApi({
         path: url.pathname, method: req.method, body,
-        deps: { configFile, port, probeServe, probeIlink, probeSessionCwds, scan: () => scanDirs() },
+        deps: { configFile, port, probeServe, probeIlink, probeSessionCwds, scan: () => scanDirs(), ilinkLogin },
       })
       return send(out.status, out.body)
     }

@@ -39,6 +39,15 @@ export function createStore(stateDir) {
     dir,
     loadCredentials: () => loadJson(credFile, null),
     saveCredentials: (cred) => saveJson(credFile, cred),
+    /** 解绑：删除凭据文件。返回是否确实删掉了一个文件。 */
+    clearCredentials: () => {
+      try {
+        fs.unlinkSync(credFile)
+        return true
+      } catch {
+        return false // 不存在即视为已解绑
+      }
+    },
     loadBuf: () => {
       const d = loadJson(bufFile, null)
       return typeof d?.buf === 'string' ? d.buf : ''

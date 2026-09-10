@@ -27,7 +27,7 @@ const deps = (configFile, over = {}) => ({
 
 const state = (f, over) => handleApi({ path: '/api/state', method: 'GET', deps: deps(f, over) })
 
-test('GET /api/state 返回连接状态 + 候选 + 工作区', async () => {
+test('GET /api/state 只把「天枢中启用的」放进 candidates，扫描结果另放', async () => {
   const out = await state(tmpCfg())
   assert.equal(out.status, 200)
   assert.equal(out.body.port, 8899)
@@ -35,17 +35,21 @@ test('GET /api/state 返回连接状态 + 候选 + 工作区', async () => {
   assert.equal(out.body.serve.reachable, true)
   assert.equal(out.body.workspaces.unrestricted, false)
   assert.deepEqual(out.body.workspaces.allowedRoots, ['C:/p'])
-  const paths = out.body.candidates.map((c) => c.path.replace(/\\/g, '/'))
-  assert.ok(paths.includes('C:/sess/proj'))
-  assert.ok(paths.includes('C:/home/app'))
-  assert.ok(paths.includes('C:/p/bot'))
+  const enabled = out.body.candidates.map((c) => c.path.replace(/\\/g, '/'))
+  assert.ok(enabled.includes('C:/sess/proj'), '会话用过的应在 candidates')
+  assert.ok(enabled.includes('C:/p/bot'), '已配置的应在 candidates')
+  assert.ok(!enabled.includes('C:/home/app'), '扫描结果不应混进 candidates')
+  const scanned = out.body.scannedCandidates.map((c) => c.path.replace(/\\/g, '/'))
+  assert.ok(scanned.includes('C:/home/app'))
+  assert.ok(!scanned.includes('C:/sess/proj'), '已列出的不重复出现在扫描里')
 })
 
 test('候选勾选状态反映 allowedRoots 覆盖', async () => {
   const out = await state(tmpCfg({ list: [], allowedRoots: ['C:/sess'] }))
   const byPath = Object.fromEntries(out.body.candidates.map((c) => [c.path.replace(/\\/g, '/'), c.checked]))
   assert.equal(byPath['C:/sess/proj'], true) // 在允许根内
-  assert.equal(byPath['C:/home/app'], false)
+  const scanned = Object.fromEntries(out.body.scannedCandidates.map((c) => [c.path.replace(/\\/g, '/'), c.checked]))
+  assert.equal(scanned['C:/home/app'], false)
 })
 
 test('allowedRoots 为空 → unrestricted=true，候选全未勾', async () => {
@@ -106,6 +110,54 @@ test('POST 配置缺失时 ok:false 不抛', async () => {
   assert.equal(out.status, 200)
   assert.equal(out.body.ok, false)
   assert.match(out.body.error, /不存在/)
+})
+
+test('POST /api/ilink/login/start 返回二维码', async () => {
+  const calls = []
+  const out = await handleApi({
+    path: '/api/ilink/login/start', method: 'POST',
+    deps: deps(tmpCfg(), {
+      ilinkLogin: { start: async () => { calls.push('start'); return { qrcode: 'q1', qrUrl: 'https://x', svg: '<svg></svg>' } } },
+    }),
+  })
+  assert.equal(out.body.ok, true)
+  assert.equal(out.body.qrcode, 'q1')
+  assert.deepEqual(calls, ['start'])
+})
+
+test('POST /api/ilink/login/start 失败返回 ok:false', async () => {
+  const out = await handleApi({
+    path: '/api/ilink/login/start', method: 'POST',
+    deps: deps(tmpCfg(), { ilinkLogin: { start: async () => { throw new Error('申请不到二维码') } } }),
+  })
+  assert.equal(out.status, 200)
+  assert.equal(out.body.ok, false)
+  assert.match(out.body.error, /申请不到/)
+})
+
+test('POST /api/ilink/login/poll 透传 qrcode/verifyCode/baseUrl', async () => {
+  let seen = null
+  const out = await handleApi({
+    path: '/api/ilink/login/poll', method: 'POST',
+    body: { qrcode: 'q1', verifyCode: '1234', baseUrl: 'https://r' },
+    deps: deps(tmpCfg(), {
+      ilinkLogin: { poll: async (args) => { seen = args; return { status: 'confirmed', saved: true } } },
+    }),
+  })
+  assert.deepEqual(seen, { qrcode: 'q1', verifyCode: '1234', baseUrl: 'https://r' })
+  assert.equal(out.body.status, 'confirmed')
+  assert.equal(out.body.saved, true)
+})
+
+test('POST /api/ilink/unbind 调用解绑', async () => {
+  let called = 0
+  const out = await handleApi({
+    path: '/api/ilink/unbind', method: 'POST',
+    deps: deps(tmpCfg(), { ilinkLogin: { unbind: async () => { called += 1; return { removed: true } } } }),
+  })
+  assert.equal(out.body.ok, true)
+  assert.equal(out.body.removed, true)
+  assert.equal(called, 1)
 })
 
 test('未知路径 404', async () => {
