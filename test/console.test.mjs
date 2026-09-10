@@ -1,17 +1,16 @@
 // test/console.test.mjs — 控制台 API 与页面单测（不真起服务）
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, writeFileSync, mkdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { handleApi, buildConsoleHtml } from '../bin/console.mjs'
+import { handleApi, buildConsoleHtml, scanDirs } from '../bin/console.mjs'
 
-const tmpCfg = (extra = {}) => {
+const tmpCfg = (workspaces) => {
   const f = join(mkdtempSync(join(tmpdir(), 'tbot-console-')), 'config.local.json')
   writeFileSync(f, JSON.stringify({
     serve: { baseUrl: 'http://127.0.0.1:3210', token: 'T' },
-    workspaces: { list: [{ name: 'bot', cwd: 'C:/p/bot' }], allowedRoots: ['C:/p'] },
-    ...extra,
+    workspaces: workspaces ?? { list: [{ name: 'bot', cwd: 'C:/p/bot' }], allowedRoots: ['C:/p'] },
   }))
   return f
 }
@@ -21,51 +20,89 @@ const deps = (configFile, over = {}) => ({
   port: 8899,
   probeServe: async () => ({ reachable: true, baseUrl: 'http://127.0.0.1:3210' }),
   probeIlink: async () => ({ bound: true }),
+  probeSessionCwds: async () => ['C:/sess/proj'],
+  scan: () => ['C:/home/app'],
   ...over,
 })
 
-test('GET /api/state 返回工作区与连接状态', async () => {
-  const out = await handleApi({ path: '/api/state', method: 'GET', deps: deps(tmpCfg()) })
+const state = (f, over) => handleApi({ path: '/api/state', method: 'GET', deps: deps(f, over) })
+
+test('GET /api/state 返回连接状态 + 候选 + 工作区', async () => {
+  const out = await state(tmpCfg())
   assert.equal(out.status, 200)
   assert.equal(out.body.port, 8899)
   assert.equal(out.body.ilink.bound, true)
   assert.equal(out.body.serve.reachable, true)
-  assert.deepEqual(out.body.workspaces.list, [{ name: 'bot', cwd: 'C:/p/bot' }])
+  assert.equal(out.body.workspaces.unrestricted, false)
   assert.deepEqual(out.body.workspaces.allowedRoots, ['C:/p'])
+  const paths = out.body.candidates.map((c) => c.path.replace(/\\/g, '/'))
+  assert.ok(paths.includes('C:/sess/proj'))
+  assert.ok(paths.includes('C:/home/app'))
+  assert.ok(paths.includes('C:/p/bot'))
+})
+
+test('候选勾选状态反映 allowedRoots 覆盖', async () => {
+  const out = await state(tmpCfg({ list: [], allowedRoots: ['C:/sess'] }))
+  const byPath = Object.fromEntries(out.body.candidates.map((c) => [c.path.replace(/\\/g, '/'), c.checked]))
+  assert.equal(byPath['C:/sess/proj'], true) // 在允许根内
+  assert.equal(byPath['C:/home/app'], false)
+})
+
+test('allowedRoots 为空 → unrestricted=true，候选全未勾', async () => {
+  const out = await state(tmpCfg({ list: [], allowedRoots: [] }))
+  assert.equal(out.body.workspaces.unrestricted, true)
+  assert.ok(out.body.candidates.every((c) => c.checked === false))
 })
 
 test('GET /api/state 配置坏了也不崩，返回 configError', async () => {
   const f = join(mkdtempSync(join(tmpdir(), 'tbot-console-')), 'config.local.json')
   writeFileSync(f, '{bad json')
-  const out = await handleApi({ path: '/api/state', method: 'GET', deps: deps(f) })
+  const out = await state(f)
   assert.equal(out.status, 200)
   assert.match(out.body.configError, /JSON|Unexpected/)
   assert.deepEqual(out.body.workspaces.list, [])
 })
 
-test('POST /api/workspaces 保存并回读', async () => {
-  const f = tmpCfg()
+test('POST 勾选两个候选 → 写进 allowedRoots 并回读', async () => {
+  const f = tmpCfg({ list: [], allowedRoots: [] })
   const out = await handleApi({
     path: '/api/workspaces', method: 'POST',
-    body: { list: [{ name: 'bot', cwd: 'C:/p/bot' }, { name: 'h', cwd: 'C:/p/h' }], allowedRoots: ['C:/p', 'D:/w'] },
+    body: { unrestricted: false, allowedRoots: ['C:/sess/proj', 'C:/home/app'], list: [] },
     deps: deps(f),
   })
   assert.equal(out.body.ok, true)
-  const state = await handleApi({ path: '/api/state', method: 'GET', deps: deps(f) })
-  assert.deepEqual(state.body.workspaces.allowedRoots, ['C:/p', 'D:/w'])
-  assert.equal(state.body.workspaces.list.length, 2)
+  assert.deepEqual(out.body.workspaces.allowedRoots, ['C:/sess/proj', 'C:/home/app'])
+  const after = await state(f)
+  assert.equal(after.body.workspaces.unrestricted, false)
+  assert.deepEqual(after.body.workspaces.allowedRoots, ['C:/sess/proj', 'C:/home/app'])
 })
 
-test('POST /api/workspaces 清空 allowedRoots = 取消限制', async () => {
+test('POST unrestricted=true → 清空 allowedRoots（放开限制）', async () => {
+  const f = tmpCfg({ list: [], allowedRoots: ['C:/p'] })
+  const out = await handleApi({
+    path: '/api/workspaces', method: 'POST',
+    body: { unrestricted: true, allowedRoots: ['C:/ignored'], list: [] },
+    deps: deps(f),
+  })
+  assert.deepEqual(out.body.workspaces.allowedRoots, [])
+  assert.equal((await state(f)).body.workspaces.unrestricted, true)
+})
+
+test('POST 保留非 workspaces 键', async () => {
   const f = tmpCfg()
-  await handleApi({ path: '/api/workspaces', method: 'POST', body: { list: [], allowedRoots: [] }, deps: deps(f) })
-  const state = await handleApi({ path: '/api/state', method: 'GET', deps: deps(f) })
-  assert.deepEqual(state.body.workspaces.allowedRoots, [])
+  await handleApi({
+    path: '/api/workspaces', method: 'POST',
+    body: { unrestricted: true, list: [] }, deps: deps(f),
+  })
+  const out = await state(f)
+  assert.equal(out.body.serve.baseUrl, 'http://127.0.0.1:3210')
 })
 
-test('POST /api/workspaces 配置缺失时返回 ok:false 不抛', async () => {
+test('POST 配置缺失时 ok:false 不抛', async () => {
   const f = join(mkdtempSync(join(tmpdir(), 'tbot-console-')), 'config.local.json')
-  const out = await handleApi({ path: '/api/workspaces', method: 'POST', body: { list: [] }, deps: deps(f) })
+  const out = await handleApi({
+    path: '/api/workspaces', method: 'POST', body: { unrestricted: true, list: [] }, deps: deps(f),
+  })
   assert.equal(out.status, 200)
   assert.equal(out.body.ok, false)
   assert.match(out.body.error, /不存在/)
@@ -76,10 +113,24 @@ test('未知路径 404', async () => {
   assert.equal(out.status, 404)
 })
 
-test('页面 HTML 含三块：连接 / 常用工作区 / 允许的根目录', () => {
+test('scanDirs 只列一层子目录、跳过隐藏项', () => {
+  const root = mkdtempSync(join(tmpdir(), 'tbot-scan-'))
+  mkdirSync(join(root, 'projA'))
+  mkdirSync(join(root, '.hidden'))
+  writeFileSync(join(root, 'file.txt'), 'x')
+  const out = scanDirs(root)
+  assert.equal(out.length, 1)
+  assert.ok(out[0].endsWith('projA'))
+})
+
+test('scanDirs 根不存在时返回空数组不抛', () => {
+  assert.deepEqual(scanDirs(join(tmpdir(), '__nope__' + Date.now())), [])
+})
+
+test('页面 HTML 含：连接 / 工作区 / 不限制 / 别名', () => {
   const html = buildConsoleHtml()
   assert.match(html, /连接/)
-  assert.match(html, /常用工作区/)
-  assert.match(html, /允许的根目录/)
-  assert.match(html, /留空 = 不限制/)
+  assert.match(html, /工作区/)
+  assert.match(html, /不限制/)
+  assert.match(html, /常用工作区别名/)
 })
