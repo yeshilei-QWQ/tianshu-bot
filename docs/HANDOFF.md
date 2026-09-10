@@ -110,15 +110,24 @@ node src/smoke.mjs --config config.local.json          # → ✓ 链路通（tur
 
 **开工前要定的**（还没定，别擅自假设）：走插件形态、还是给上游提 PR、还是只做接口适配；以及要不要把 `bin/console.mjs` 那套并进 harness 的 web 面板。
 
-## 遗留 / 待办（按优先级）
+## 已完成 / 已决策（用户 2026-09-11 拍板）
 
-1. **【最实际】开机自启**：本机**没有任何自启机制**（已核：启动文件夹仅 OneNote 快捷方式；`HKCU\...\Run` 仅 OneDrive/ctfmon/Razer/Edge；计划任务无相关项）。电脑重启后 `rivet serve` / `src/main.mjs` / `bin/console.mjs` 三个进程全没了，微信 bot 随之失效。方案候选：计划任务（登录时触发，可设失败重启）或启动文件夹放 `.cmd`；注意 serve 需要 `RIVET_SERVER_TOKEN` + `RIVET_HOME`，且桌面应用的 sidecar 已占 3100（桥用 3210）。
-2. **控制台没有会话列表**：微信侧 `/list` + `/use` 已有（列天枢侧全部会话、接入已有会话），网页侧看不到会话、也不能一键切。ZCode 那套「桌面端也能看/切任务」还差这一块。
-3. **工作区限制偏松**：`config.local.json` 的 `allowedRoots` 当前含 `C:\Users\11025`（覆盖整个家目录），所以只挡住家目录以外。要收紧就在控制台把那个勾去掉、保存、重启桥。
-4. **接入 Tianshu-harness**：方向已定，**用户明确暂不开工**（见上节）。
-5. **删 SSH 私钥**：本机 `~/.ssh/id_ed25519` + GitHub `HZLRJ001` 公钥。**删除会禁用本机 GitHub SSH push**（换 HTTPS+PAT 或重生成 key 前不要删）。待用户确认不再从本机上传后再动。
-6. **`acp` / `qq` 通道未实现**：`src/channels/acp.mjs`（WIP，需对照 ACP 官方 schema）、`src/channels/qq.mjs`（`start` 抛错）。当前微信主路是 iLink，无 QQ 需求则不必做。
-7. **观察项**：Windows 上 `node` 退出偶发 `Assertion failed: !(handle->flags & UV_HANDLE_CLOSING)`（不影响链路结果，长期驻留是否受影响待观察）；`browser_debug` 在本机持续 `Target page closed`，控制台交互只能靠单测 + 手点。
+以下都**不是待办**，是记录决策，避免下个会话重复提议：
+
+| 事项 | 结论 | 理由 |
+|---|---|---|
+| **开机自启** | **不做** | 需要客户方授权；且这套 bot 以后是 **Pro 会员功能**，自启属产品化范畴，不在本仓库/本机配置层面解决 |
+| **控制台加会话列表** | **不做** | 控制台定位收窄为「**只做控制**」（连接、绑定/解绑、工作区勾选）。会话列表与桌面端其他一致即可，不另做一份 |
+| **工作区（`allowedRoots` 的默认与语义）** | **留给 huiliyi37 决定** | 属产品设计取舍，不由本机使用者的偏好定 |
+| **接入 Tianshu-harness** | **暂不开工** | 方向已定，用户明确不急（见上节） |
+| **删 SSH 私钥** | **不做** | 这是家里的电脑，无需删除 |
+| **`acp` / `qq` 通道** | **暂不做** | 当前微信主路（iLink）够用 |
+
+**观察项**（不阻塞，留意即可）：
+
+- Windows 上 `node` 退出偶发 `Assertion failed: !(handle->flags & UV_HANDLE_CLOSING)`（不影响链路结果，长期驻留是否受影响待观察）。
+- `browser_debug` 在本机持续 `Target page closed`，控制台交互只能靠单测 + 手点验证。
+- **本机无任何自启机制**（已核：启动文件夹 / `HKCU\...\Run` / 计划任务），电脑重启后需手工起 `rivet serve` / `src/main.mjs` / `bin/console.mjs` 三个进程。这是当前环境的已知状态，**不是待修项**（见上表）。
 
 **已澄清、无需再改的**（避免下个会话重复排查）：
 
