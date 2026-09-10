@@ -23,7 +23,14 @@ tianshu-bot：天枢聊天桥，把 IM（微信 iLink/ClawBot、QQ 预留、本�
 - **README**：测试数纠正（23 → 39）+ 新增 smoke 用法段。
 - **【核心待办 #1 完成】跑通「消息 → 天枢 → 回复」链路**：本机 `npm i -g tianshu-tui`（得到 `rivet` 3.17.0）→ 复用 Tianshu 桌面应用**已配好的** DeepSeek key（见「本机起 serve」）→ 起 `rivet serve --port 3210` → `smoke` 与 `main.mjs`（cli 通道）端到端验证通过。
 - **新增 `bin/ilink-login-web.mjs`**：浏览器扫码登录版（终端版 `ilink-login.mjs` 的 HTML 对照）。生成内嵌 SVG 二维码的本地页面 + 轮询状态自动刷新 + 成功后落盘凭据；`need_verifycode` 时把手机上的数字写入 `<stateDir>/verify-code.txt` 即被采纳。配套 `test/ilink-login-web.test.mjs`（6 项）。注：浏览器工具只允许 http/https，需用一个本地静态服务器托管 `.state/login.html`。
-- **【部分打通·发送方向未通过】微信 → 天枢 已通，天枢 → 微信 未通**：`node bin/ilink-login-web.mjs` 扫码登录成功（`STATUS=confirmed`/`LOGIN_SUCCESS`）→ 开 `channels.ilink` → `node src/main.mjs` → 微信发消息**确实进了天枢**（`.state/chat-sessions.jsonl` 出现 `o9cq80z8IZ1NpVg63Gg4LdJo0Rzs@im.wechat → 20260910a132ab85f571`，会话事件流含多段 `text_delta` + `turn_complete`）。**但回复发不回微信**：直连探针实测 `sendmessage ret=-2 errmsg=prepare failed`（退避重试 5 次、31.9s 全败）。根因：`IlinkChannel` 丢掉了入站 `context_token`、回复未回传；参考实现 `dsh-clawbot` 的回复路径是 `sendReply(to, contextToken, …)`，**必带**该字段（仅主动推送用 `undefined`）。已修（见 commit `45aad3b`）+ 加插桩，**待用户再发一条微信消息真机复测定论**。⚠️ 上一 commit `1495dbc` 的"端到端打通"表述属**过度声明**，以本条为准。
+- **【端到端打通·用户目视确认】微信 → 天枢 → 微信**：`node bin/ilink-login-web.mjs` 扫码登录（`STATUS=confirmed`/`LOGIN_SUCCESS`）→ 开 `channels.ilink` → `node src/main.mjs` → 微信发消息 → **天枢回复正常出现在微信客户端（用户确认）**。修复后连续两轮实测：`入站 → 发送 ok ret=0`（textLen 82 / 31），单条、无重试、无重复历史。
+
+  **出站方向曾连续失败，逐层剥出三个 bug（都已修）**：
+  1. **`since` 游标恒为空（真根因）**：`/sessions/:id/events` 返回**整个会话的累积事件**，而 `main.mjs` 给 `runTurn` 传的 `since` 是空数组 → 每轮把会话历史里所有 `text_delta` 重新收集重发。实测：修复前单轮 buffer = 1231 字符（该会话 8 个 turn 的历史累积），且内容重复。独立探针验证修复：第二轮文本长度 2（只含本轮）vs 去掉游标时 4（`甲甲乙乙`）。→ commit `3e2503e`。
+  2. **逐 delta 发送 + 无节流**：桥把每个 `text_delta` 当独立微信消息发，十几条碎片在几秒内轰出 → iLink `ret=-2`。改为整轮文本一次性发出（超长按 1500 字切分），`IlinkChannel` 加 ≥2s 最小间隔的串行调速队列（对齐参考实现 `dsh-clawbot` 的 `sendIntervalMs=2000`）。→ commit `814d4d8`。
+  3. **空消息**：turn 结束后无条件发结尾标记，`turn_complete` 时发空字符串 → iLink 回 `ret=-2 errmsg=invalid arguments`（被客户端误判为限流并重试 5 次）。改为仅异常终态才发 + `sendText` 空消息短路。→ commit `09dce4e`。
+
+  ⚠️ 期间 commit `1495dbc` 曾把状态记为"已打通"属**过度声明**（当时只有入站证据），已由 `32e13a8` 更正。教训：`ret=0` 只代表服务端收下，**投递到用户手机必须由用户目视确认**。
 
 ## 验证证据（真实运行，非模拟）
 
@@ -34,7 +41,8 @@ tianshu-bot：天枢聊天桥，把 IM（微信 iLink/ClawBot、QQ 预留、本�
   - `node src/smoke.mjs --config config.local.json` → `· text_delta：pong` → `✓ 链路通（turn_complete）。收到 1 段文本：pong`，退出码 0。
   - `printf '你好，请只回复两个字：收到\n' | node src/main.mjs --config config.local.json` → `（会话已建 202609104fd48ddbc4a6）` + 天枢回复「收到」。
   - serve REST 鉴权：带 `Authorization: Bearer` → `200 {"running":false,...}`；不带 → `401`（fail-closed 符合预期）。
-  - **微信真机**：扫码 `STATUS=confirmed`/`LOGIN_SUCCESS`（凭据落 `.state/credentials.json`，258B）→ 微信发消息 → `.state/chat-sessions.jsonl` 新增该微信号映射 → 对应会话事件流 `text_delta` 多段 + `turn_complete`。**入站方向成立；出站方向实测失败**（`sendmessage ret=-2 prepare failed`，见上，待复测）。
+  - **微信真机（入站+出站）**：扫码 `STATUS=confirmed`/`LOGIN_SUCCESS`（凭据落 `.state/credentials.json`，258B）→ 微信发消息 → `.state/chat-sessions.jsonl` 新增该微信号映射 → 会话事件流 `text_delta` + `turn_complete` → 桥 `发送 ok ret=0` → **用户在微信客户端确认收到回复**。
+  - **`npm test`：58/58 通过**（approvals 6 + approval-flow 8 + ilink-client 10 + tianshu-client 9 + smoke 6 + ilink-login-web 6 + chunk 7 + ilink-channel 5 + …）。
 - **（上一会话）iLink 真机**：扫码登录 → 凭据落盘 `C:\Users\Administrator\.dsh\tianshu-ilink\credentials.json`；微信发「你好」→ `getUpdates` 长轮询收到并解码；`sendMessage` 回测试回复 → `SEND_RET=0`。（**注意：那是另一台机器**，本机无 `.dsh` 凭据，需重新扫码。）
 
 ## 本机起 serve（复现链路）
@@ -62,7 +70,7 @@ node src/smoke.mjs --config config.local.json          # → ✓ 链路通（tur
 
 ## 遗留 / 待办（按优先级）
 
-1. **【进行中】微信出站方向（天枢 → 微信）未通过**：入站已通（消息进天枢、天枢出回复），但 `sendmessage` 返回 `ret=-2 prepare failed`，回复发不回微信。已按参考实现补上入站 `context_token` 回传（commit `45aad3b`）+ 加插桩。**下一步**：用户再发一条微信消息 → 看桥日志的 `[ilink] 入站 … hasCtx=` 与 `[ilink] 发送 ok/失败 … ret=` 两行定论。若 `hasCtx=true` 且仍失败，需查 iLink 是否要先 `notifystart` / `getconfig`（参考实现另有这两个端点，本仓库 `ilink-client.mjs` 尚无 getConfig）。
+1. **【已完成】bot 接入天枢智能体 + 微信端到端**：入站、出站均通过，用户已在微信客户端确认收到回复（见上）。**本机当前可直接用**：serve 在 3210、`node src/main.mjs` 常驻。跨机 / 重启后按「本机起 serve」+ 重新扫码即可。
 2. **删 SSH 私钥（D）**：本机 `~/.ssh/id_ed25519` + GitHub `HZLRJ001` 公钥。**删除会禁用本机 GitHub SSH push**（换 HTTPS+PAT 或重生成 key 前不要删）。用户叮嘱过，待确认用户不再从本机上传后再删。
 3. **`qr.html` 临时文件**：出现在上一会话的机器根目录（untracked，未提交/打包），扫码生成的临时二维码页，可删。（本仓库不含该文件。）
 4. **`acp`/`qq` 通道**：`src/channels/acp.mjs`（WIP，TODO 标注需对照 ACP 官方 schema 补 capabilities/建会话/prompt 转发）、`src/channels/qq.mjs`（未实现，start 抛错）。当前微信主路是 iLink。
@@ -82,6 +90,8 @@ node src/smoke.mjs --config config.local.json          # → ✓ 链路通（tur
 ## 关键文件
 
 - `src/smoke.mjs`：**配置自检 + 链路冒烟**（本次新增）。
+- `src/core/chunk.mjs`：**长回复切分**（本次新增，纯函数 + 7 项单测）。
+- `src/channels/ilink.mjs`：**发送调速队列**（≥2s 最小间隔）+ context_token 回传 + 空消息防护。
 - `bin/ilink-login-web.mjs`：**浏览器扫码登录**（本次新增；终端字符版为 `bin/ilink-login.mjs`）。
 - `src/core/tianshu-client.mjs`：rivet serve 的 REST 客户端（现已有单测锚定契约）。
 - `src/core/ilink-client.mjs`：iLink 协议客户端（服务端 `ilinkai.weixin.qq.com`），含 `lenientAbort` 长轮询处理。

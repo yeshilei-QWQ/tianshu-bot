@@ -37,7 +37,7 @@ node src/main.mjs
 
 ## 测试
 
-`npm test`（`node --test`）—— 39 项单测（approvals 6 + approval-flow 8 + ilink-client 10 + tianshu-client 9 + smoke 6）。
+`npm test`（`node --test`）—— 58 项单测（approvals 6 + approval-flow 8 + ilink-client 10 + tianshu-client 9 + smoke 6 + ilink-login-web 6 + chunk 7 + ilink-channel 6）。
 
 ## 链路自检（smoke）
 
@@ -55,7 +55,10 @@ npm run smoke              # 真连 serve 走一遍，退出码 0=通 / 1=链路
 - token 不落 IM 日志。
 - ask 审批：写类工具须用户确认才放行，默认拒绝。
 
-## 限制（需 serve）
+## 限制
 
-- 接天枢 agent **智能回复**需一个运行中的 `rivet serve` 实例。本仓库验证时环境无 serve，故"消息→天枢→回复"链路**未实测**；iLink 通道的扫码绑定 + 消息收发已真机验证。
+- 接天枢 agent **智能回复**需一个运行中的 `rivet serve` 实例（`rivet serve --port <N>`，需 `RIVET_SERVER_TOKEN`）。**「微信 → 天枢 → 微信」全链路已真机验证**（扫码绑定 + 消息进出 + 回复投递，用户目视确认）。
+- iLink 发送有限流：桥按 ≥2s 最小间隔串行发送，且一轮回复整段发出（超长按 1500 字切分）——不要改回逐 `text_delta` 发送，否则会触发 `ret=-2`。
+- iLink 对**空消息**返回 `ret=-2 errmsg=invalid arguments`（易被误判为限流）：发送前务必过滤空文本。
+- `/sessions/:id/events` 返回整个会话的**累积**事件：驱动 `runTurn` 前必须先取一次快照当游标，否则会把历史回复重发一遍。
 - `acp`（OpenClaw-ACP）通道为骨架占位（WIP），当前微信主路是 iLink。
