@@ -97,8 +97,34 @@ node src/smoke.mjs --config config.local.json          # → ✓ 链路通（tur
 - 本机全局装的是 npm 包 `tianshu-tui@3.17.0`（`npm i -g`），**不是**从上面那份源码跑的——`rivet serve` 用的就是它。
 - serve 侧会话/工作区相关端点：`POST /sessions`（收 `cwd`）、`GET /sessions`、`POST /sessions/:id/resume`、`PATCH /sessions/:id`（收 `{title}`）、`DELETE /sessions/:id`（归档）、`GET /sessions/:id/events`（**累积**语义）。协议参考源码 `src/server/session-routes.ts`。
 - **没有独立的 workspace 概念**：会话的 `cwd` 就是工作区边界（`validatePath(rec.cwd, …)`）；`agent.permissions` 只有 `allow/deny/bash` 与**放宽**用的 `additionalReadDirs/additionalWriteDirs`；`createSession` 不校验 `cwd`。
-- 插件形态的先例是参考实现 `dsh-clawbot`（`export const name` + `inject: ['webServer','agents','tools','attachments']`，跑在 harness 进程内，用 harness 的 `agents` 建会话、订阅 `session/event`）。
+- 插件形态的先例是参考实现 `dsh-clawbot`（`export const name` + `inject: ['webServer','agents','tools','attachments']`，跑在 harness 进程内，用 harness 的 `agents` 建会话、订阅 `session/event`）。** ⚠️ 此条的结论已被下方「纠错」节推翻（2026-09-12），保留仅作历史留档。**
 - **权限已就位（2026-09-11 查证）**：`yeshilei-QWQ` 在 `huiliyi37/Tianshu-harness` 里**已有 `write` 权限**（无待接受邀请），可直接开分支提 PR——**不需要再走"加 collaborator"那一步**。上游另有 `HarriethWKk` / `KinoGao` / `liuwanwan1`（write），是多人项目，PR 属正常路径。反向看：`huiliyi37` 在 `tianshu-bot` / `oh-my-tianshu-desktop`（write）与 `tianshu-ide`（admin）也都有权限。
+
+### ⚠️ 纠错（2026-09-12 实测复核——原"插件形态"假设不成立）
+
+> 这一节修正上方「已核实的相关事实」里对插件形态的判断（尤其 `dsh-clawbot` 先例那条）。原文保留不删（历史留档），但**动手前以本节为准**。
+
+**复核方法**：拉最新上游 `huiliyi37/Tianshu-harness@7a475df` 到实验私仓（`yeshilei-QWQ/tianshu-harness-lab`，本地 `D:\AIchat\tianshu-harness-lab`，双 remote：`origin`=上游 / `lab`=私仓），读 `src/plugins/manifest.ts`、`src/plugins/plugin-loader.ts`、`src/server/plugin-api.ts` 并全仓搜索。
+
+**结论 1：上游 tool-plugin ABI 只能注册"工具"，微信桥接不进去。**
+
+- 插件入口模块**必须导出 `tools: Tool[]`**（`plugin-loader.ts` 步骤 6，否则整插件被跳过 `skipped_no_tools`），声明面只有 `tools` / `permissions` / `skills` / `hooks`（preTurn/postTurn/postTool/postSession/onError 事件脚本）/ `commands`。
+- **没有通道或会话生命周期接口**：插件拿不到消息收发入口，也不能建会话——装了也托管不了微信桥。
+- 全仓（`src/`）搜 `wechat|微信|clawbot|ilink|telegram` **零命中**——上游没有任何 IM 概念。这个方向是空白地，不是"已经有插件位"。
+
+**结论 2：进程内接入若可行，载体不是 tool-plugin，而是服务注入层。**
+
+- 本机 `C:\Users\11025\oh-my-tianshu`（`@huiliyi37/oh-my-tianshu-root`，cordis DI 风格，`export const name` + `inject:['webServer','agents','tools','attachments']`）是**另一层插件**，且它移植了 harness 的代码（harness `src/utils/timeout.ts` 注释：「移植自 oh-my-tianshu 的 @huiliyi37/dsh-timeout」）——说明 harness 确有可注入 `agents`/`webServer` 的进程内服务层。
+- 要验证"进程内通道"必须读**那一层**的服务面（能建会话、订阅事件），而不是 `src/plugins/` 这层。
+
+**结论 3：参考实现 `dsh-clawbot` 目前不可得。**
+
+- npm registry 404、GitHub 全局搜索无此仓库、本机（含 `vendor/`）无副本 → 归因：维护者私有项目。**别再把它当可对照的样板**；下方「建议的开工第一步」第 2 条据此作废。
+
+**可选路径收敛为两条**（原"走插件形态"一项删除）：
+
+1. **维持现状**（独立进程 + REST + 控制台）——已完整可用，微信方向上游空白，本仓库是走在前面的那一份；
+2. **给上游提 PR 加通道接口**（`yeshilei-QWQ` 在 `Tianshu-harness` 有 write 权限），或先在实验仓验证服务注入层的接入面。
 
 **当前形态 vs 接入后**：
 
@@ -109,12 +135,12 @@ node src/smoke.mjs --config config.local.json          # → ✓ 链路通（tur
 | 依赖 | 不挑 harness 版本 | 绑 harness 版本 |
 | 可复用 | — | 面板、工具注册、事件流 |
 
-**开工前要定的**（还没定，别擅自假设）：走插件形态、还是给上游提 PR、还是只做接口适配；以及要不要把 `bin/console.mjs` 那套并进 harness 的 web 面板。
+**开工前要定的**（还没定，别擅自假设）：**（2026-09-12 更新：走插件形态已排除，见上方纠错节）** 剩下的选择是——给上游提 PR 加通道接口、还是只做接口适配；以及要不要把 `bin/console.mjs` 那套并进 harness 的 web 面板。
 
 **建议的开工第一步**（先出方案，别直接动形态）：
 
-1. 读 harness 的插件加载机制：`C:\Users\11025\Tianshu-harness\src\plugins\`（loader / installer / api）——搞清插件怎么被发现、`inject` 了哪些服务、生命周期是什么。
-2. 读参考实现 `dsh-clawbot` 的**完整**接入面（本会话只读了 `src/index.mjs` / `src/ilink.mjs`；还有 `src/panel.mjs`、`test/channel.test.mjs`、`cordis.patch.yml` 没看）——它是最贴近的样板。
+1. 读 harness 的插件加载机制：`src/plugins/`（loader / installer / api）——搞清插件怎么被发现、生命周期是什么。**（已完成：见上方纠错节，结论是 tool-plugin 不承载通道）**
+2. ~~读参考实现 `dsh-clawbot` 的完整接入面~~ **（作废：该参考实现不可得，见纠错节结论 3）**。替代：读 `C:\Users\11025\oh-my-tianshu` 的服务注入面（`inject:['webServer','agents','tools','attachments']` 那层）——那才是可能的进程内载体。
 3. 评估**版本绑定风险**：本机跑的是 `tianshu-tui@3.17.0`，而克隆的源码是另一份快照；插件形态会绑版本，要确认升级路径。
 4. 产出一份可评审的方案（形态选择 + 改造面 + 迁移/回退路径）**再动手**。现有独立进程形态可继续跑，不被这次改造阻塞。
 
