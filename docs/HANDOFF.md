@@ -1,5 +1,7 @@
 # HANDOFF — 交接给下一个会话 / 开发者
 
+> 📌 另有单问题交接：`docs/handoff-desktop-vision.md`（2026-09-13，桌面端"发图看不见"排查）——**该问题已改配置、待用户重启实测**。
+
 ## 项目
 
 tianshu-bot：天枢聊天桥，把 IM（微信 iLink/ClawBot、QQ 预留、本地 CLI）接进天枢 agent（`rivet serve` sidecar）。
