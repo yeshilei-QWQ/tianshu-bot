@@ -205,3 +205,17 @@ node src/smoke.mjs --config config.local.json          # → ✓ 链路通（tur
 - `C:\Users\11025\Tianshu-harness`：天枢运行时本体（`huiliyi37/Tianshu-harness`，包名 `tianshu-tui`，CLI `rivet`）。本会话浅克隆用于读源码（`src/server/session-routes.ts` 等）。
 - `C:\Users\11025\oh-my-tianshu`：`@huiliyi37/oh-my-tianshu` 0.7.0（dsh harness 插件发行版，已 install+build）。
 - `C:\Users\11025\oh-my-tianshu-desktop`：Electron 桌面壳（另一条线，见其自带 `handoff.md`）。
+
+## 2026-09-15 续（交接给 huiliyi37 / 上游 3.20.0 的影响）
+
+- **本仓已交接给 huiliyi37**：他在本仓有 push 权限（两个产品仓是 admin），可直接读源码与全部历史；
+  面向他的对外说明见 `docs/MAINTAINER.md`（怎么拿源码、怎么跑起来、上游观察、已决策边界）。
+  交接前已核：被跟踪文件与**全历史**均无凭据（`sk-`/`gh*_`/token 形态零命中）。
+- **上游 v3.20.0（2026-09-14 发布）对本 bot 的影响**：Provider 多 key 全栈——**keys 池移出 `config.json`、
+  落到独立的 `provider-keys.json`**（上游注释："旧版 rivet 不再能抹掉 key 池"）。
+  本 bot 用的是**复制的 rivet home + 全局 pin 在 `tianshu-tui@3.17.0`**：**不跟升则不受影响**；
+  若升内核，key 需按新格式补一次（或重新 `/connect` 配一遍）。
+- 另两条上游变化：deepseek 官方预设默认模型改 `deepseek-v4-flash`；`deepseek-v4-pro` **撤销退役**
+  （官方 2026-09-13 改口径继续服务）。
+- **仍未收口**：桌面端「发图看不见」（识图桥指向退役模型那条）——桌面端已升 3.20.0，
+  待用户重启实测；诊断链与改动记录见 `docs/handoff-desktop-vision.md`。
