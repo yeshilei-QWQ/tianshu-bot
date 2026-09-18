@@ -320,12 +320,24 @@ node src/smoke.mjs --config config.local.json   →   exit 0
 |---|---|---|
 | 1 | `every RIVET_* in source code is in registry` | ✅ 该文件是**生成物**，按仓库约定重跑 `scripts/gen-env-registry.ts`（197 entries） |
 | 1 | `max-lines ratchet`（session-manager 零余量 6173） | ✅ 按该文件 note 的范式「账本随债对齐」抬 ceiling 并入账 |
-| 3 | `max-lines ratchet` **仍红** | ⚠️ 见下 |
-| 4 | **结果未定**（等到 10m 超时，`windows-smoke` pass / `ci` pending） | — |
+| 3–4 | `max-lines ratchet` **仍红** | ✅ 已定位并修复（见下），第 5 轮待验证 |
 
-**第 3 轮为何仍红**：本地同一条测试**是绿的**（`architecture-guards` 5/5、`budgets:check` 46 条目健康），CI 是红的。**最可能的解释**（有依据但**未证实**）：我把 ceiling 设成 `6230` = 本地 `wc -l` **精确值**，属**零缓冲**；而 `countPhysicalLines` 的注释专门强调「仓规尾部单换行时恰为可见行数」——对行尾敏感，CI 上的行尾处理差异（autocrlf 之类）差 1 行即触警。已按本文件既有先例「5800→5830（时点实际 5820，**10 行缓冲**）」改成 **6240**（commit `909f548`）。
+**第 3–4 轮为何仍红（已定位，此前两次推断都是错的）**：
 
-**没能拿到 CI 失败详情**——四种取证路径全部失败：`gh run view --log-failed`（超时）、`--log`（超时后 grep 只到测试名）、`--json jobs`（只到 step 粒度）、`gh api .../jobs/<id>/logs`（返回 0 字节）。**所以「哪个文件超线」始终没看到**，上面的解释是推断。
+CI 日志原文（**取证方式很关键**：`gh run view --log-failed` / `--log` / `--json jobs` / `gh api .../jobs/<id>/logs` **四种都拿不到内容**——分别超时或返回 0 字节；**唯一成功的是 `curl -sL -H "Authorization: Bearer $(gh auth token)" https://api.github.com/repos/<owner>/<repo>/actions/jobs/<jobId>/logs`**，一次拿到 2.3MB 完整日志）：
+
+```
+AssertionError: 点名巨石只降不升……确需增长时在同一 PR 修改 MAX_LINES_BASELINE 并说明理由：
+  src/server/session-manager.ts: 6248 行 > ceiling 6240
+```
+
+**CI 是 6248 行、本地是 6230 行——差 18，正好等于我压缩注释省掉的行数。真相：压缩注释后忘了 `git add` 那个文件**（上一条 commit 只加了 `env-registry.ts` 与 manifest），所以 git/CI 里一直是未压缩的 6248。
+
+**两个被证伪的推断，留作教训**：
+1. ❌「`budgets:check` 只查 manifest 条目、不查 redline」——不相关；
+2. ❌「零缓冲 vs CI 行尾差异」——**完全错**。本地与 CI 的行数从来就不是同一份代码。**教训：本地绿而 CI 红时，第一件事是核对「git 里的文件」与「工作区的文件」是否一致**（`git status` 里那个 ` M` 就是信号），而不是去猜环境差异。
+
+修复：commit `d5e1dc1`（补提交该文件）。
 
 **下一步最有用的两件**：①看第 4 轮 CI 结论（绿→推断成立、PR 可交付；红→得换路子拿日志，例如让 CI 把超线文件名写进 artifact）；②若红且与 ceiling 无关，再逐条比对本地与 CI 的 `npm test` 差异。
 
