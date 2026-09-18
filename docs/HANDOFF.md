@@ -287,3 +287,76 @@ node src/smoke.mjs --config config.local.json   →   exit 0
 | bot 的 8 个历史会话 | 带不去桌面端 home，留在 `~/.rivet-bot`（见上） |
 | 桌面端自动发现 | **未做**（需上游 PR） |
 | 上游对应改动 | 本仓无关；上游 `Tianshu-harness` 侧有已提 PR 在等 review |
+
+## 2026-09-18 续之二 —— 409 修复、上游 PR #205 的现状、看板定位
+
+> 紧接上一节（同日）。本节只记**这一轮新增/变化**的部分，并显式区分「已核验」与「未验证」。
+
+### 一、409「Session is already running」——已修（未真机复测）
+
+**先定性：409 不是缺陷，是服务端的正确保护。** 同一会话不许并发跑两轮。
+
+实证（第 3 节那个微信会话 `202609184b989a3a04a3` 的事件流）：一轮从 `phase working / waiting for first token`（21:17:35）到 `turn_complete`（21:17:42）**共 7 秒**，末态 `completed`。用户在这 7 秒内再发一条，serve 便按设计返 409。
+
+**问题在桥**：它把这个 409 当异常直接抛给用户（错误消息由 `src/core/tianshu-client.mjs` 的 `#req` 在 `:34-37` 拼出，格式与用户所见逐字一致）。
+
+**修法**（commit `7396e55`，已推 main）：`prompt()` 撞 409 时**等 1 秒重试**，直到上一轮收尾；上限 `maxWaitMs = 120_000`，**超时仍照旧抛出、不吞错**。可选 `onWait` 回调。
+
+**未验证**：只跑了 143 项单测（全过），**未在真机连发两条复测**。验证方式：第一条还在跑时发第二条，预期是**静默等待后正常回复**，而不是弹 409。
+
+### 二、上游 PR #205（外部会话自动发现）——代码与验证完成，**CI 未过**
+
+`huiliyi37/Tianshu-harness` 的 `feat/external-session-discovery`，PR **#205**。
+
+**它解决什么**：同一个 home 被多个进程同时 `rivet serve`（桌面端 sidecar + 桥自起的 serve）时，`rehydrate()` 只在构造时读盘一次，外部进程之后建的会话本进程既不在列表、按 id 取也 404，UI 只能靠重启才看得到。
+
+**实现**：`externalScanMs`（默认 5000，env `RIVET_EXTERNAL_SCAN_MS`，0=关闭；unref 定时器）+ `adoptExternalSessions()`——只增不覆盖，通知复用既有的 `onSessionsChanged`。
+
+**已验证**（两 serve 指向同一 home）：经 A(3210) 建会话后，B(3211) 在 **~12 秒内**自动纳入列表（20→21，按 id 直取 404→200），SSE 收到 `{"kind":"sessions_changed","reason":"external"}`，前后 health 帧 `sessionCount` 21→22。单测 33/33、typecheck exit 0。
+
+**CI 现状（重要，别误以为绿了）**：
+
+| 轮次 | 失败 | 处置 |
+|---|---|---|
+| 1 | `every RIVET_* in source code is in registry` | ✅ 该文件是**生成物**，按仓库约定重跑 `scripts/gen-env-registry.ts`（197 entries） |
+| 1 | `max-lines ratchet`（session-manager 零余量 6173） | ✅ 按该文件 note 的范式「账本随债对齐」抬 ceiling 并入账 |
+| 3 | `max-lines ratchet` **仍红** | ⚠️ 见下 |
+| 4 | **结果未定**（等到 10m 超时，`windows-smoke` pass / `ci` pending） | — |
+
+**第 3 轮为何仍红**：本地同一条测试**是绿的**（`architecture-guards` 5/5、`budgets:check` 46 条目健康），CI 是红的。**最可能的解释**（有依据但**未证实**）：我把 ceiling 设成 `6230` = 本地 `wc -l` **精确值**，属**零缓冲**；而 `countPhysicalLines` 的注释专门强调「仓规尾部单换行时恰为可见行数」——对行尾敏感，CI 上的行尾处理差异（autocrlf 之类）差 1 行即触警。已按本文件既有先例「5800→5830（时点实际 5820，**10 行缓冲**）」改成 **6240**（commit `909f548`）。
+
+**没能拿到 CI 失败详情**——四种取证路径全部失败：`gh run view --log-failed`（超时）、`--log`（超时后 grep 只到测试名）、`--json jobs`（只到 step 粒度）、`gh api .../jobs/<id>/logs`（返回 0 字节）。**所以「哪个文件超线」始终没看到**，上面的解释是推断。
+
+**下一步最有用的两件**：①看第 4 轮 CI 结论（绿→推断成立、PR 可交付；红→得换路子拿日志，例如让 CI 把超线文件名写进 artifact）；②若红且与 ceiling 无关，再逐条比对本地与 CI 的 `npm test` 差异。
+
+### 三、只读看板 `viewer.mjs`
+
+**位置**：`~/tianshu-bot/.state/viewer.mjs`（**临时件**，`.gitignore:3` 已忽略 `.state/`，**换机器即丢**）。
+
+**用法**：`node .state/viewer.mjs --port 8899` → 浏览器开 `http://127.0.0.1:8899`。左侧会话列表（10s 自动刷新），点进去实时跟看事件流（1.5s 增量）。
+
+**为什么它是当前唯一免重启的路径**：桌面端 GUI / mobile-web 只订阅**它自己那个 sidecar** 的事件总线（`server-event-bus.ts`），外部进程建的会话不触发它；而 sidecar 是**动态端口 + 独立 token**（实测 56930 / 54922，用 `~/.rivet-serve-token` 打它返 401），所以「让桥借用桌面端进程建会话」这条路走不通。
+
+**已验收**：新建会话后 **13 秒内**自动出现在列表（未刷新页面、未重启任何进程）；点开 bot 会话能实时渲染事件流。
+
+**实现要点**：**同源代理**绕开 CORS 白名单（`cors.ts` 只放行 `tauri://localhost` / `localhost:5273`，后者被 vite 占着）；token 只在服务端使用、**不下发浏览器**；**只发 GET**。
+
+**已知瑕疵**：favicon 404（无害）；轮询而非 SSE（够用）；**未进仓**。
+
+### 四、待决 / 未完成清单
+
+| 项 | 状态 |
+|---|---|
+| `~/.rivet-bot-try`（实验残留，含凭据副本） | **待删**（含凭据，删属破坏性操作，需确认） |
+| `.state/viewer.mjs` | 临时件；是否移进 `bin/` 并补单测 **待定** |
+| bot 的 8 个历史会话（09-10 用 3.17.0 建） | 复制到别的 home **不会被新 serve 认**（试过两次），留在 `~/.rivet-bot`，`RIVET_HOME=~/.rivet-bot rivet` 可查 |
+| 桌面端 GUI 自动刷新 | **受阻**：桌面端跑的是自带打包 runtime（`D:\AIchat\Tianshu-3.13-sandbox\app\rivet-runtime\cli\entry.js`），不含 #205 的改动；要等上游合并后随版本升级。当前替代 = 上面的看板 |
+| `docs/HANDOFF.md`（本文件） | 本次已补 409 与 PR 现状；更早的 §09-18 续已更正 dsh-clawbot 条目 |
+| `run-tests` 契约 | 仍留给维护者定（R3 桶） |
+
+### 五、环境事实（便于接手核对）
+
+- 桥自起的 serve：`RIVET_HOME=C:/Users/11025/AppData/Local/Tianshu/TianshuData/.rivet`（**桌面端 home**，为了让桌面端能看到桥建的会话），端口 **3210**。
+- 跑法：`node dist/cli/entry.js serve --port 3210`（上游源码 clone 在 `~/tianshu-work/Tianshu-harness`，`dist/` 已 build；**build 前必须先停 serve**，否则 Windows 文件锁会让 tsup 失败）。
+- 三个后台进程（serve 3210 / 桥 / 看板 8899）**都是会话级**，本会话结束即终止；长期常驻要手工起（本文件「本机起 serve」那节的命令，把 `RIVET_HOME` 换成上面的桌面端 home 即当前形态）。
+- **改 `config.local.json`（含控制台保存）后必须重启桥才生效**（既有约定，未变）。
