@@ -128,6 +128,8 @@ export async function supervise({ config, nodeExe, tokenValue, once = false, dep
     logger.info(`[autostart] 启动 ${spec.name}：${spec.cmd} ${spec.args.join(' ')}`)
     const child = spawnImpl(spec)
     children.push(child)
+    // 一次性模式：子进程独立（detached 由 spawn 侧设置），unref 让 supervisor 能退出
+    if (once && typeof child.unref === 'function') child.unref()
     const st = state.get(spec.name)
     st.startedAt = Date.now()
     if (child && typeof child.on === 'function') {
@@ -230,6 +232,7 @@ async function main() {
       env: { ...process.env, ...spec.env },
       stdio: ['ignore', fd, fd],
       windowsHide: true,
+      detached: once, // 一次性模式：独立进程组，supervisor 退出后子进程仍存活
     })
     try { closeSync(fd) } catch { /* 父进程侧副本可关 */ }
     return child
