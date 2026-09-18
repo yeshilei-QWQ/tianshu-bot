@@ -120,9 +120,12 @@ node src/smoke.mjs --config config.local.json          # → ✓ 链路通（tur
 - 本机 `C:\Users\11025\oh-my-tianshu`（`@huiliyi37/oh-my-tianshu-root`，cordis DI 风格，`export const name` + `inject:['webServer','agents','tools','attachments']`）是**另一层插件**，且它移植了 harness 的代码（harness `src/utils/timeout.ts` 注释：「移植自 oh-my-tianshu 的 @huiliyi37/dsh-timeout」）——说明 harness 确有可注入 `agents`/`webServer` 的进程内服务层。
 - 要验证"进程内通道"必须读**那一层**的服务面（能建会话、订阅事件），而不是 `src/plugins/` 这层。
 
-**结论 3：参考实现 `dsh-clawbot` 目前不可得。**
+**结论 3（2026-09-18 更正）：参考实现 `dsh-clawbot` 一直**公开可查**——原结论有误。**
 
-- npm registry 404、GitHub 全局搜索无此仓库、本机（含 `vendor/`）无副本 → 归因：维护者私有项目。**别再把它当可对照的样板**；下方「建议的开工第一步」第 2 条据此作废。
+- 原文（保留作留档）：「npm registry 404、GitHub 全局搜索无此仓库、本机（含 `vendor/`）无副本 → 归因：维护者私有项目。**别再把它当可对照的样板**」。
+- 实测：`gh api repos/tangwenhao616-netizen/dsh-clawbot` → `private=false`、`pushed=2026-08-18`，描述「微信 ClawBot 通道插件增强版：多会话、斜杠命令、每会话模型、并发修复」。**owner/repo 本来就写在本仓 `docs/wechat-ilink.md` 的「参考实现」节**（连文件结构 `src/ilink.mjs` / `bin/login.mjs` / `src/creds.mjs` 都记着）。
+- 同生态搜 `clawbot ilink` 有 18 个仓库，其中 `Johnixr/claude-code-wechat-channel`（"bridge WeChat messages into Claude Code sessions via the official ClawBot ilink API"）与本仓完全同构；另有 `Cp0204/WeClawBot-API`、`cyoukon/ILinkAI.Weixin`（SDK，含 C#/Python/Java 版）、`AaronWong1999/hermesclaw`。
+- **教训**：「搜索不到」不等于「不存在」；同一仓两份文档结论冲突时，先 `gh api` 直查再下结论。
 
 **可选路径收敛为两条**（原"走插件形态"一项删除）：
 
@@ -143,7 +146,7 @@ node src/smoke.mjs --config config.local.json          # → ✓ 链路通（tur
 **建议的开工第一步**（先出方案，别直接动形态）：
 
 1. 读 harness 的插件加载机制：`src/plugins/`（loader / installer / api）——搞清插件怎么被发现、生命周期是什么。**（已完成：见上方纠错节，结论是 tool-plugin 不承载通道）**
-2. ~~读参考实现 `dsh-clawbot` 的完整接入面~~ **（作废：该参考实现不可得，见纠错节结论 3）**。替代：读 `C:\Users\11025\oh-my-tianshu` 的服务注入面（`inject:['webServer','agents','tools','attachments']` 那层）——那才是可能的进程内载体。
+2. ~~读参考实现 `dsh-clawbot` 的完整接入面~~ **（2026-09-18 恢复此条：该参考实现实为公开可查，见纠错节结论 3 的更正——`tangwenhao616-netizen/dsh-clawbot`）**。另一条对照物是 `C:\Users\11025\oh-my-tianshu` 的服务注入面（`inject:['webServer','agents','tools','attachments']` 那层）。
 3. 评估**版本绑定风险**：本机跑的是 `tianshu-tui@3.17.0`，而克隆的源码是另一份快照；插件形态会绑版本，要确认升级路径。
 4. 产出一份可评审的方案（形态选择 + 改造面 + 迁移/回退路径）**再动手**。现有独立进程形态可继续跑，不被这次改造阻塞。
 
@@ -219,3 +222,68 @@ node src/smoke.mjs --config config.local.json          # → ✓ 链路通（tur
   （官方 2026-09-13 改口径继续服务）。
 - **仍未收口**：桌面端「发图看不见」（识图桥指向退役模型那条）——桌面端已升 3.20.0，
   待用户重启实测；诊断链与改动记录见 `docs/handoff-desktop-vision.md`。
+
+## 2026-09-18 续 —— 接入已跑通；key 与 home 的现状；桌面端可见性
+
+> 上一节（09-15）记的是"上游 3.20.0 的影响"，本节记后续实测结果。**结论有变化，以本节为准。**
+
+### 一、"接入 Tianshu-harness"已经跑通（不再是待评估方向）
+
+用**上游源码 3.21.1**（`~/tianshu-work/Tianshu-harness`，`node dist/cli/entry.js serve --port 3210`）起 serve，链路实测：
+
+```
+node src/smoke.mjs --config config.local.json   →   exit 0
+  · 会话已建、prompt 已发、text_delta：pong、✓ 链路通（turn_complete）
+```
+
+微信侧全链路复测也通过：`STATUS=confirmed` → `LOGIN_SUCCESS` → `.state/credentials.json`（258B）→ 入站 `textLen=2` → `发送 ok ret=0 textLen=78`（单条、无重试）。
+
+**所以"接入"是已完成态**：左边讲 iLink（微信），右边讲 REST（天枢），中间是桥。此前把这里写成"两条路待选"，容易让下个会话以为还没接上。
+
+### 二、key：不是格式问题，是那把 key 过期了
+
+- `.rivet-bot` home 里的 DeepSeek key **已失效**：`OpenAI API error … Authentication Fails, Your api key: ****8cd8 is invalid`（HTTP 401）。
+- **与 serve 版本无关**：3.17.0 与 3.21.1 对同一 home 报**逐字相同**的错（跨版本对照过）。
+- 上游 3.20+ 的 key 池迁移是**自动的**：起 3.21.1 serve 后 home 里立刻出现 `provider-keys.json`（无需手工转换格式）。所以 09-15 那条"若升内核，key 需按新格式补一次"不准确——真断点是 key 本身过期。
+- **已修**：从桌面端 home（`%LOCALAPPDATA%\Tianshu\TianshuData\.rivet`，其 `config.json` 为 09-16）**复制**（`cp`，不读内容）三个文件覆盖 `.rivet-bot`：`config.json` / `secrets.json` / `provider-keys.json`。覆盖前留了 `*.bak-20260918-201114` 备份（**建议保留作回滚点**）。
+
+### 三、home 归属变了：bot 的 serve 现在挂**桌面端 home**
+
+**为什么**：桌面端（GUI / mobile-web）只看**它自己那个 sidecar** 的库；bot 若用自己的 `.rivet-bot`，桌面端永远看不到 bot 的会话。
+
+**现状**：`RIVET_HOME=C:/Users/11025/AppData/Local/Tianshu/TianshuData/.rivet`。实测 bot 建的会话确实落在 `…\TianshuData\.rivet\sessions\11025-7c1949\`，serve 重启后能被认到（`rehydrate sessions=19` 含 bot 新建的那条）。
+
+**踩过的坑（重要）**：把 `.rivet-bot` 的**旧会话文件复制**进另一个 home **不会被认**——试过两次（`.rivet-bot-try`、桌面端 home）都失败：列表里不出现、按 id 查 404。那批是 09-10 用 3.17.0 建的。**所以 bot 的 8 个历史会话带不过去**，仍留在 `~/.rivet-bot`，要看就 `RIVET_HOME=~/.rivet-bot rivet`。
+
+### 四、桌面端看不到新会话：根因与两条路
+
+**根因**（三条，都有证据）：
+
+1. 桌面端 sidecar 监听**动态端口**（实测 56930 / 54922），端口没写进任何文件；
+2. 它的 token **不是共用的**（用 `~/.rivet-serve-token` 打它 → 401），`desktop\sidecar-exit.json` 里只有 `reason/pid/at/ppid/misses`；
+3. GUI / mobile-web 的刷新来自 **sidecar 自己的事件总线**（`server-event-bus.ts`：会话变化推无载荷提示 → 前端 `invalidateQueries`）——**外部进程建的会话不触发它**。
+
+所以"让 bot 借用桌面端进程建会话"（那样才会自动刷新）**走不通**：端口与 token 都拿不到。
+
+**两条路**：
+
+- **A. 重启桌面端**：sidecar 启动时 rehydrate 才会读到外部新增。已验证可行，但每次都要重启。
+- **B. 只读看板 `viewer.mjs`**（本次新增，推荐）：`node .state/viewer.mjs --port 8899` → 浏览器开 `http://127.0.0.1:8899`。直连 bot 的 serve，**免重启**：实测新建会话后 **13 秒内**自动出现在列表（未刷新页面、未重启任何进程），点进去能实时跟看事件流。用**同源代理**绕开 CORS 白名单（`cors.ts` 只放行 `tauri://localhost` / `localhost:5273`），token 只在服务端、不下发浏览器，**只发 GET**。
+  - ⚠️ 位置：`.state/viewer.mjs`（**临时件**，`.gitignore:3` 已忽略 `.state/`，换机器即丢）。要长期用需移进 `bin/` 并补单测。
+
+**根治（未做）**：改 harness 让 sidecar 定期重扫 home / watch 文件——属上游 PR 范畴。
+
+### 五、顺带确认的两件事
+
+- **扫码器**：二维码内容**不是本地随机生成**，是腾讯 `get_bot_qrcode` 下发的一次性凭证（本地只用 `qrcode-generator` 画成 SVG）。每次登录/过期刷新（`MAX_QR_REFRESH=3`）拿到新码。请求体带 `local_token_list`（本机已有 `bot_token`）用于识别绑定过的账号，**二维码本身不含 token**。`scaned_but_redirect` 时会把 `apiBaseUrl` 换成腾讯指定的 `redirect_host`，是协议设计。
+- **`/use` 的契约风险**：上游现在把 `POST /sessions/:id/resume` 定义为「续跑被中断的 run」（`session-routes.ts:968-975`，失败返 404/409），而桥的 `/use` 拿它当"接入一个已存在会话"用。**升级内核前需确认这条语义**，否则 `/use` 会静默失效。
+
+### 六、本节新增 / 待定
+
+| 项 | 状态 |
+|---|---|
+| `~/.rivet-bot-try`（实验残留，含凭据副本） | **待删**（未删，等确认） |
+| `.state/viewer.mjs` | 临时件；是否进 `bin/` **待定** |
+| bot 的 8 个历史会话 | 带不去桌面端 home，留在 `~/.rivet-bot`（见上） |
+| 桌面端自动发现 | **未做**（需上游 PR） |
+| 上游对应改动 | 本仓无关；上游 `Tianshu-harness` 侧有已提 PR 在等 review |
