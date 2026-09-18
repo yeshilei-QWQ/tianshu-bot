@@ -337,7 +337,7 @@ AssertionError: 点名巨石只降不升……确需增长时在同一 PR 修改
 1. ❌「`budgets:check` 只查 manifest 条目、不查 redline」——不相关；
 2. ❌「零缓冲 vs CI 行尾差异」——**完全错**。本地与 CI 的行数从来就不是同一份代码。**教训：本地绿而 CI 红时，第一件事是核对「git 里的文件」与「工作区的文件」是否一致**（`git status` 里那个 ` M` 就是信号），而不是去猜环境差异。
 
-修复：commit `d5e1dc1`（补提交该文件）。
+修复：commit `d5e1dc1`（补提交该文件）。**第 5 轮 CI：`ci pass 10m10s` + `windows-smoke pass 43s`，双绿——PR #205 可交付。**
 
 **下一步最有用的两件**：①看第 4 轮 CI 结论（绿→推断成立、PR 可交付；红→得换路子拿日志，例如让 CI 把超线文件名写进 artifact）；②若红且与 ceiling 无关，再逐条比对本地与 CI 的 `npm test` 差异。
 
