@@ -51,7 +51,7 @@ npm test                                   # 138 项单测
 - `config.example.json` 里的 `serve.token` / `cwd` 是占位符，必须替换；`smoke` 会做占位符自检（命中则 exit 2）。
 - `approvalMode` 示例里给的是 `dangerously-skip-permissions`，要审批流程就改成 ask 档（审批链路已实现，见 `src/approvals.mjs`）。
 - **改完 `config.local.json`（含控制台保存）必须重启桥才生效。**
-- 本仓库**无自启机制**：重启机器后要手工起 `rivet serve` / `src/main.mjs` / `bin/console.mjs` 三个进程。
+- 自启**默认不启用**：仓库提供可选脚本（`scripts/autostart.mjs` + `scripts/install-autostart.ps1`，用户级启动文件夹、免管理员）。未启用时重启后要手工起 `rivet serve` / `src/main.mjs` / `bin/console.mjs` 三个进程。
 
 ## 文档入口
 
@@ -90,7 +90,7 @@ npm test                                   # 138 项单测
 
 | 事项 | 结论 |
 |---|---|
-| 开机自启 | 不做（属产品化范畴：这套桥规划为 Pro 会员功能） |
+| 开机自启（产品化） | 不做（属产品化范畴：这套桥规划为 Pro 会员功能）。本机自用可选脚本见 `scripts/`，默认不启用 |
 | 控制台加会话列表 | 不做（控制台定位收窄为"只做控制"：连接、绑定/解绑、工作区勾选） |
 | `allowedRoots` 的默认与语义 | 留给上游产品设计决定，不由本机使用者偏好定 |
 | `acp` / `qq` 通道 | 暂不做（当前微信 iLink 主路够用） |

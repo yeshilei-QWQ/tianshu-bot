@@ -22,5 +22,5 @@
 2. **验收纪律**：`sendMessage` 返回 `ret=0` 只代表服务端**收下**；投递到用户手机必须由人**目视确认**。
    （早期有提交据此写成"已打通"属过度声明，已更正——别再犯。）
 3. **改 `config.local.json`（含控制台保存）必须重启桥才生效。**
-4. **本仓无自启机制**（已决策）：重启机器后需手工起 `rivet serve` / `src/main.mjs` / `bin/console.mjs` 三个进程。
+4. **自启默认不启用**：仓库提供可选的本机自启脚本（`scripts/autostart.mjs` + `scripts/install-autostart.ps1`，用户级启动文件夹、免管理员），**默认不安装**；未启用时重启机器仍需手工起 `rivet serve` / `src/main.mjs` / `bin/console.mjs` 三个进程。**产品化自启仍不做**（见 HANDOFF 决策表）。
 5. **别把 dev 实例和桌面端混了**：本桥常用 3210（桌面端 sidecar 默认 3100），两者是独立 home、独立配置。

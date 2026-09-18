@@ -149,6 +149,28 @@ npm run smoke -- --dry     # 只做配置自检，不连 serve（无环境也能
 npm run smoke              # 真连 serve 走一遍，退出码 0=通 / 1=链路失败 / 2=配置有问题
 ```
 
+## 自启动（可选，本机运维）
+
+仓库提供一套**默认不启用**的本机自启脚本：登录后自动拉起 serve + 桥，无控制台窗口。
+
+- `scripts/autostart.mjs` — supervisor：起 serve（端口未占用时）→ 等就绪 → 起桥 → 崩溃退避重启；单实例锁；日志落 `~/.tianshu-bot/logs/`。
+- `scripts/autostart.example.json` — 配置模板（复制到 `~/.tianshu-bot/autostart.json` 填本机路径，**该文件不进仓库**）。
+- `scripts/install-autostart.ps1` / `uninstall-autostart.ps1` — 在**用户启动文件夹**写/删一个隐藏窗口的 VBS。
+- `scripts/autostart.vbs` — 隐藏窗口启动器（供有管理员权限时用任务计划，或手动调用）。
+
+```bash
+cp scripts/autostart.example.json ~/.tianshu-bot/autostart.json   # 填 rivetHome/tokenFile/serve.entry 等
+powershell -ExecutionPolicy Bypass -File scripts/install-autostart.ps1 -NodeExe "C:\Program Files\nodejs\node.exe"
+# 卸载：
+powershell -ExecutionPolicy Bypass -File scripts/uninstall-autostart.ps1
+```
+
+说明：
+
+- 用**用户启动文件夹**而非任务计划：本机非管理员时 `Register-ScheduledTask` / `schtasks` 均返 `0x80070005`（拒绝访问）。启动文件夹免权限；代价是没有任务级 `RestartOnFailure`——supervisor 自身崩溃要到下次登录才重启，但它守护的 serve / 桥会即时重启（已实测：kill serve 后约 9s 内自动恢复）。
+- 手动一次性启动（不起自启）也可直接用：`node scripts/autostart.mjs --config ~/.tianshu-bot/autostart.json`（前台常驻），或加 `--once`（起完退出、子进程留存）。
+- 这属**本机运维**；产品化自启仍不做（见 `docs/HANDOFF.md` 决策表）。
+
 ## 安全
 
 - **工作区限制**：`workspaces.allowedRoots` 留空＝不限制（微信里可 `/ws` 到本机任意存在的目录）；填了则只有这些根**及其子目录**能当工作区。写在控制台里勾选即可。**手机丢了/误发也动不了允许范围外的目录**——但要注意：勾父目录等于放开了它整棵子树（勾 `C:\Users\me` 就覆盖家目录下所有目录）。

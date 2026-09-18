@@ -158,7 +158,7 @@ node src/smoke.mjs --config config.local.json          # → ✓ 链路通（tur
 
 | 事项 | 结论 | 理由 |
 |---|---|---|
-| **开机自启** | **不做** | 需要客户方授权；且这套 bot 以后是 **Pro 会员功能**，自启属产品化范畴，不在本仓库/本机配置层面解决 |
+| **开机自启（产品化）** | **仍不做** | 需要客户方授权；且这套 bot 以后是 **Pro 会员功能**，自启属产品化范畴。**本机自用例外（2026-09-18）**：仓库提供可选脚本 `scripts/install-autostart.ps1`（默认不启用），产品化决策不变 |
 | **控制台加会话列表** | **不做** | 控制台定位收窄为「**只做控制**」（连接、绑定/解绑、工作区勾选）。会话列表与桌面端其他一致即可，不另做一份 |
 | **工作区（`allowedRoots` 的默认与语义）** | **留给 huiliyi37 决定** | 属产品设计取舍，不由本机使用者的偏好定 |
 | **接入 Tianshu-harness** | **暂不开工** | 方向已定，用户明确不急（见上节） |
@@ -169,7 +169,7 @@ node src/smoke.mjs --config config.local.json          # → ✓ 链路通（tur
 
 - Windows 上 `node` 退出偶发 `Assertion failed: !(handle->flags & UV_HANDLE_CLOSING)`（不影响链路结果，长期驻留是否受影响待观察）。
 - `browser_debug` 在本机持续 `Target page closed`，控制台交互只能靠单测 + 手点验证。
-- **本机无任何自启机制**（已核：启动文件夹 / `HKCU\...\Run` / 计划任务），电脑重启后需手工起 `rivet serve` / `src/main.mjs` / `bin/console.mjs` 三个进程。这是当前环境的已知状态，**不是待修项**（见上表）。
+- ~~本机无任何自启机制~~（**2026-09-18 更新**）：已提供可选的用户级自启（`scripts/install-autostart.ps1` → 用户启动文件夹 VBS，免管理员；supervisor `scripts/autostart.mjs` 守护 serve/桥，实测崩溃约 9s 内自动重启）。**任务计划路径不可用**——本机非管理员，`Register-ScheduledTask` / `schtasks` 均返 `0x80070005`（拒绝访问）。未安装自启脚本时，重启后仍需手工起三个进程。
 
 **已澄清、无需再改的**（避免下个会话重复排查）：
 
