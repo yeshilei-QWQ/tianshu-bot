@@ -372,3 +372,57 @@ AssertionError: 点名巨石只降不升……确需增长时在同一 PR 修改
 - 跑法：`node dist/cli/entry.js serve --port 3210`（上游源码 clone 在 `~/tianshu-work/Tianshu-harness`，`dist/` 已 build；**build 前必须先停 serve**，否则 Windows 文件锁会让 tsup 失败）。
 - 三个后台进程（serve 3210 / 桥 / 看板 8899）**都是会话级**，本会话结束即终止；长期常驻要手工起（本文件「本机起 serve」那节的命令，把 `RIVET_HOME` 换成上面的桌面端 home 即当前形态）。
 - **改 `config.local.json`（含控制台保存）后必须重启桥才生效**（既有约定，未变）。
+
+## 2026-09-18 续之三 —— 自启动方案落地 + 「桌面端 GUI 即时显示」的调研与岔路
+
+> 本节记两件事：① 本机自启动已做（含一处**方案降级**）；② 「微信会话不能在桌面端 GUI 即时显示」的**完整调研**——**重点在「否决过的路」表**，避免下个会话重走一遍。
+
+### 一、自启动已落地（可选、默认不启用）
+
+三次提交（已推 `origin/main`；因 GitHub GH007 邮箱保护，推送前重写过 author 邮箱，故 hash 与最初本地提交不同）：
+
+- `feat(autostart): 自启动 supervisor 脚本 + 16 项单测` —— `scripts/autostart.mjs`（supervisor：起 serve → 等就绪 → 起桥 → 崩溃退避重启；单实例锁；日志落 `~/.tianshu-bot/logs/`）、`scripts/autostart.example.json`、`test/autostart.test.mjs`
+- `feat(autostart): VBS 隐藏入口 + 启动文件夹 install/uninstall + supervisor 一次性模式修复`
+- `docs(autostart): README/AGENTS/HANDOFF/MAINTAINER 同步可选自启（产品化仍不做）`
+
+**实测证据**：`npm test` **159/159**；`npm run smoke` **exit 0**；触发启动项后 serve/bridge 均起且 `MainWindowHandle=0`（无窗口）；单实例锁生效（第二个 supervisor 被拒）；kill serve 后 **9s 内自动重启**；微信端到端**用户目视确认收到回复**。
+
+**⚠️ 方案降级（偏离原计划，务必知悉）**：原计划用 **Windows 任务计划（At Logon）**，但本机非管理员，`Register-ScheduledTask` 与 `schtasks` **均返 `0x80070005`（拒绝访问）**——去掉 `-Principal` 也不行。按计划预留的反证设计改用**用户启动文件夹 VBS**（`%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\TianshuBot-Autostart.vbs`）：免管理员、同样隐藏窗口。
+**代价**：无任务级 `RestartOnFailure`——supervisor **自身**崩溃要到下次登录才重启（它守护的 serve / 桥仍会即时重启）。有管理员权限时可改回任务计划，`scripts/autostart.vbs` 已备好供任务 action 引用。
+
+**本机配置**（仓库外，不进仓库）：`~/.tianshu-bot/autostart.json`（`rivetHome` / `tokenFile` / `serve.entry` 等）。
+
+### 二、桌面端 GUI「即时显示微信会话」——根因（已核实）
+
+- bot 自起 serve（端口 3210），桌面端另有**自己的** sidecar（**动态端口**，当前 57671）。
+- 二者**共用同一 home**（`C:/Users/11025/AppData/Local/Tianshu/TianshuData/.rivet`）——数据其实是共享的。
+- 但桌面端 sidecar **只在启动时 rehydrate 一次**（日志实证：`logs\sidecar-*.log` 内 `phase=rehydrate +1115ms sessions=23`，且该次 rehydrate 已含 bot 建的会话）。
+- GUI 的刷新**只订阅它自己 sidecar 的事件总线**（`server-event-bus.ts`）；外部进程（bot 的 serve）之后新建 / 更新的会话**不触发它** → 不刷新 → GUI 看不到。
+- 结论：现状要**重启桌面端**才可见（重启即触发 rehydrate）。**缺的只是「再读一次盘」的触发**。
+
+### 三、否决过的路（**下个会话别再走**——这是本节最贵的部分）
+
+| 路径 | 为何走不通 |
+|---|---|
+| 看板 `.state/viewer.mjs`（8899） | **技术上可用**（免重启、十几秒内出现新会话），但用户明确要「显示在 **GUI** 里」，不是另开网页；且它是 `.state/` 临时件、未进仓 |
+| kill 桌面端 sidecar 触发重扫 | 依赖「桌面端会自动拉起挂掉的 sidecar」——**未验证**（`logs/sidecar-*.log` 有 26 个，频率像日常开关机，不足以证明自愈）。用户决定**不做**（"算了"）。若将来要试：kill 掉 sidecar PID，看 `logs\sidecar-*.log` 是否新增 |
+| bot 改连桌面端 sidecar（会话直接建在 GUI 可见处） | 端口**能**拿到（进程命令行写着 `--port 57671`），但 **token 拿不到**：不在任何明文文件、不在 argv；读进程环境变量需 `psutil`（本机 Python **未装**该模块） |
+| 替换桌面端 runtime 为含 #205 的构建 | 桌面端 runtime 是**打包产物**（`rivet-runtime\` 下全是 `chunk-*.js` + 编译好的 `tianshu-desktop.exe`），且与我们源码分支（3.21）**版本错配**；改第三方安装、升级即被覆盖 |
+| 让桌面端连「外部 serve」 | 未发现该配置项；桌面端 app 层只有 `TianshuData/`（内含 `.rivet` + `plugins/`），无连接设置 |
+
+### 四、正道：#205（等上游）
+
+`huiliyi37/Tianshu-harness` 的 `feat(serve): 发现外部进程新增的会话——多进程共用一个 home 时免重启即可见`（PR **#205**）。
+
+- **2026-09-18 复核**：`state=OPEN`、`mergeable=MERGEABLE`（无冲突）、`reviewDecision` 空（**尚无 review**）、非草稿 —— 干净可合，**只差老大 review**。
+- 注意双段依赖：**合并 PR ≠ 桌面端立即生效**——桌面端用的是自带打包 runtime（`grep externalScanMs|adoptExternalSessions` = **0 命中**），需**随桌面端应用发版升级**才会带上。所以「GUI 即时显示」的完整闭环 = #205 合并 **+** 桌面端发新版。
+
+### 五、遗留
+
+| 项 | 状态 |
+|---|---|
+| #205 合并 + 桌面端 runtime 升级 | **等上游（huiliyi37）**；PR 已 MERGEABLE，只差 review |
+| 本仓提交邮箱 | 已改**本仓** `user.email` 为 noreply（`89763253+yeshilei-QWQ@users.noreply.github.com`），避开 GH007；**全局仍是 qq 邮箱**（未动，其他仓照旧） |
+| 备份分支 `backup-autostart-*`（本地） | 重写 author 前建的；确认无误后可删 |
+| `.state/viewer.mjs` | 是否移进 `bin/` + 补单测 **仍待定**（本次未做） |
+| 自启动任务计划路线 | 本机无管理员权限，**当前用启动文件夹**；有权限后可切回任务计划以获 `RestartOnFailure` |
