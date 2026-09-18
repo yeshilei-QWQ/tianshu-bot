@@ -1,0 +1,25 @@
+{
+  "_comment": "自启动配置模板。复制到 ~/.tianshu-bot/autostart.json 并替换 REPLACE_* 占位符。此文件含本机路径（不进仓库）。",
+  "nodeExe": "C:/Program Files/nodejs/node.exe",
+  "rivetHome": "REPLACE_WITH_RIVET_HOME",
+  "tokenFile": "REPLACE_WITH_RIVET_SERVE_TOKEN_FILE",
+  "serve": {
+    "entry": "REPLACE_WITH_HARNESS_DIST_CLI_ENTRY_JS",
+    "cwd": "REPLACE_WITH_HARNESS_DIR",
+    "port": 3210,
+    "readyTimeoutMs": 60000
+  },
+  "bridge": {
+    "entry": "src/main.mjs",
+    "cwd": "REPLACE_WITH_TIANSHU_BOT_DIR",
+    "config": "config.local.json"
+  },
+  "logging": {
+    "dir": "~/.tianshu-bot/logs",
+    "maxBytes": 1048576
+  },
+  "restart": {
+    "maxRestarts": 10,
+    "backoffMs": 2000
+  }
+}
