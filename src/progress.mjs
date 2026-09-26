@@ -21,8 +21,11 @@
 //   tianshu-harness src/agent/event-tap.ts        → tool_use 的 data 形状
 //   tianshu-harness src/server/session-manager.ts → extractTodoState（todo_state）
 
-export const DEFAULT_START_AFTER_MS = 20_000
-export const DEFAULT_MIN_INTERVAL_MS = 25_000
+// 默认节拍：首次上报在 60 秒，之后每 60 秒一条。原值 20s/25s 是拍脑袋定的，实测
+// 多数问答在 20 秒内就跑完了——那个阈值会对着普通对话误报进度，反而添乱。60 秒
+// 只覆盖真正需要等待的长任务。
+export const DEFAULT_START_AFTER_MS = 60_000
+export const DEFAULT_MIN_INTERVAL_MS = 60_000
 
 /**
  * 一轮多久没有新事件就算「流停了」。

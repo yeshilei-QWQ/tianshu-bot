@@ -9,8 +9,8 @@
   "approvals": { "policy": "skip" },
   "progress": {
     "enabled": true,
-    "startAfterMs": 20000,
-    "minIntervalMs": 25000
+    "startAfterMs": 60000,
+    "minIntervalMs": 60000
   },
   "workspaces": {
     "list": [],
