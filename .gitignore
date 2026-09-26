@@ -4,3 +4,6 @@ config.local.json
 *.log
 .env
 .DS_Store
+
+# rivet 运行时产物（knowledge/meridian/skills），不是源码
+.rivet/
