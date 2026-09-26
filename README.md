@@ -42,6 +42,9 @@ sequenceDiagram
 - **命令层**：微信里 `/ws` `/new` `/list` `/use` `/rename` `/del` `/status` `/help`——切工作区、列并接入天枢侧已有会话。
 - **浏览器控制台**：连接状态、扫码绑定/解绑、工作区候选勾选（含全选）、别名叫法。
 - **ask/deny 审批**：写类工具转微信/IM 问句，用户明确批准才放行，否则拒绝（fail-closed）。事件类型为 serve 的 `approval_required`/`approval_resolved`。
+- **长任务进度上报**：一轮超过 60 秒时定期回一句「⏳ 处理中 · 时间 · 第 N 步」（有任务清单时改列清单）。
+  节流参数在 `config.local.json` 的 `progress` 段（`enabled` / `startAfterMs` / `minIntervalMs`），**改完重启桥**。
+  短任务（< 60s）默认**不打扰**。
 - **链路自检**：`src/smoke.mjs` 绕过 IM 直接验证「建会话 → prompt → 收文本」。
 
 ```
@@ -119,12 +122,14 @@ node bin/console.mjs --open      # 默认 8899，--open 用默认浏览器打开
 
 ## 测试
 
-`npm test`（`node --test`）—— **143 项单测**：
+`npm test`（`node --test`）—— **185 项单测**：
 
 | 文件 | 项 | 覆盖 |
 |---|---|---|
+| `progress.test.mjs` | 26 | 长任务进度上报（节流/清单渲染）+ 终态判定 `isTurnTerminal` + 静默判定 `shouldAbandonTurn` |
 | `console.test.mjs` | 21 | 控制台 API（连接/工作区/绑定解绑）与页面结构 |
 | `commands.test.mjs` | 19 | 微信命令层（8 条命令 + 解析/渲染） |
+| `autostart.test.mjs` | 16 | 自启 supervisor（启动规格/端口等待/重启决策） |
 | `tianshu-client.test.mjs` | 16 | serve REST 协议契约（含会话管理） |
 | `workspaces.test.mjs` | 11 | 工作区解析 / `allowedRoots` 白名单 |
 | `ilink-client.test.mjs` | 10 | iLink 协议客户端 |
@@ -184,6 +189,8 @@ powershell -ExecutionPolicy Bypass -File scripts/uninstall-autostart.ps1
 - 接天枢 agent **智能回复**需一个运行中的 `rivet serve`（需 `RIVET_SERVER_TOKEN`，不设则 fail-closed 拒绝启动）。**「微信 → 天枢 → 微信」全链路已真机验证**（扫码绑定 + 消息进出 + 回复投递，用户目视确认）。
 - **iLink 限流**：桥按 ≥2s 最小间隔串行发送，且一轮回复整段发出（超长按 1500 字切分）。**不要改回逐 `text_delta` 发送**——十几条碎片会在几秒内触发 `ret=-2`。
 - **iLink 对空消息返回 `ret=-2 errmsg=invalid arguments`**（易被误判为限流）：发送前务必过滤空文本。
+- **重新扫码换绑后必须重启桥，并删掉 `.state/updates-buf.json`**：桥只在启动时读一次凭据（换绑不自动重载）；旧游标里存着**旧 bot 的身份**，对新 bot 无效——不删会表现为「扫码成功但发消息零响应」。
+- **天枢一轮里每个工具调用后都会发 `turn_complete`**：只有 `data.isFinal !== false` 的那个才是整轮结束（判错会让多步任务「只回第一句」，最终汇总丢失）。
 - **`/sessions/:id/events` 返回累积事件**：驱动 `runTurn` 前必须先取一次快照当游标，否则每轮都会把历史回复重发一遍。
 - **`rivet serve` 默认端口 3100**，桌面应用的 sidecar 常占用它；换端口即可（别去 kill 它）。
 - `browser_debug` 在部分环境会 `Target page closed`（本机就是），控制台的**交互**部分只能靠单测 + 手点验证。

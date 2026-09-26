@@ -82,11 +82,16 @@ node src/smoke.mjs --config config.local.json          # → ✓ 链路通（tur
 
 ## 本机当前实例（运行中）
 
+> ⚠️ **2026-09-26 已变更**：入口与 home 都与下表原值不同（原写 `RIVET_HOME=…/.rivet-bot` +
+> `tianshu-work` 的 `entry.js`）。以 `~/.tianshu-bot/autostart.json` 为准，变更经过见
+> 「2026-09-26」节的故障表 #1。
+
 | 进程 | 端口 | 说明 |
 |---|---|---|
-| `rivet serve` | 3210 | `RIVET_HOME=C:/Users/11025/.rivet-bot`（复用 Tianshu 桌面已配的 key）、`RIVET_SERVER_TOKEN` 在 `C:/Users/11025/.rivet-serve-token` |
+| `rivet serve` | 3210 | 入口 `D:/AIchat/Tianshu-3.13-sandbox/app/rivet-runtime/cli/entry.js`（**与桌面端 sidecar 同一份**）；`RIVET_HOME=C:/Users/11025/AppData/Local/Tianshu/TianshuData/.rivet`（**共用桌面端 home**，会话双向可见）；token 在 `C:/Users/11025/.rivet-serve-token` |
 | `node src/main.mjs` | — | 桥本体，ilink 通道；启动时读 `config.local.json` |
 | `node bin/console.mjs` | 8899 | 控制台（仅 127.0.0.1） |
+| supervisor | — | `scripts/autostart.mjs --config ~/.tianshu-bot/autostart.json`，开机自启（启动文件夹 VBS） |
 
 三者都是长驻进程，重启任一不影响另两个。**改了 `config.local.json`（控制台保存）必须重启桥才生效。**
 
@@ -431,6 +436,79 @@ AssertionError: 点名巨石只降不升……确需增长时在同一 PR 修改
 | 备份分支 `backup-autostart-*`（本地） | 重写 author 前建的；确认无误后可删 |
 | `.state/viewer.mjs` | 是否移进 `bin/` + 补单测 **仍待定**（本次未做） |
 | 自启动任务计划路线 | 本机无管理员权限，**当前用启动文件夹**；有权限后可切回任务计划以获 `RestartOnFailure` |
+
+---
+
+## 2026-09-26 —— 桥恢复（5 个真实故障）+ 长任务进度上报
+
+> 本会话从「拉起 bot 连电脑试试」开始，实际排掉 **5 个会让用户看到错行为的真故障**，
+> 并交付「长任务进度上报」。**下个会话若遇"没响应/只回半句/没进度"，先看本节。**
+
+### 一、环境故障（**不改就会复发**——最贵的一节）
+
+按踩到的顺序：
+
+| # | 现象 | 根因 | 修法 |
+|---|---|---|---|
+| 1 | 微信发消息**零响应**，smoke 报 `terminal=error` | serve 入口是 `tianshu-work/Tianshu-Harness`(**v3.21.1**)，读不了桌面端 home 里 `secrets.json` 的加密凭据 → 拿不到 key → 回退到 default provider `km`（无 key） | `~/.tianshu-bot/autostart.json` 的 `serve.entry` 改为桌面端自带沙箱 runtime `D:/AIchat/Tianshu-3.13-sandbox/app/rivet-runtime/cli/entry.js`（**与桌面端 sidecar 同一份代码**） |
+| 2 | key 修好后仍报 `No usable API key for provider "km"` | `config.local.json` 的 `model: "deepseek-v4-flash"` **不带 provider 前缀**；该 id 在 `deepseek` / `deepseek-spark` 下**重名**，解析时落到 default provider | 改为 `deepseek:deepseek-v4-flash` |
+| 3 | 重新扫码换 bot 后，微信仍零响应 | **桥只在启动时读一次 `credentials.json`**，换绑不自动重载；且 `.state/updates-buf.json` 里存着**旧 bot id** 的游标 | 重启桥 **+** 删除 `.state/updates-buf.json`（新 bot 要自己的游标） |
+| 4 | 长任务中途收到 `[silent-timeout]`，且**真回复永不投递** | `runTurn` 的静默判定**只看时间**；长工具执行时 serve 不发事件（实测 `sleep 40` 在 `tool_use` 后**静默 20.3 秒**） | 引入 `shouldAbandonTurn`：加「无 tool_use 未配对」条件 |
+| 5 | **多步任务只回第一句**，最终汇总整段丢失 | 天枢**每个工具调用后都发 `turn_complete`**（实测四步任务发 5 个，前 4 个 `data.isFinal=false`）；`runTurn` 见第一个就 `return` | 引入 `isTurnTerminal`：只有 `isFinal !== false` 才是整轮结束 |
+
+**对照证据（修复前 vs 后，同一任务类型）**：cli 通道日志 **3 行 → 30 行**；
+修复前只有「我先执行第一条。」，修复后完整投递 4 行表格汇总。
+
+**关于 #1 的关键判据**：桌面端自己的 sidecar 与本桥**用的是同一个 entry 文件**——
+```
+PID 11220  D:\AIchat\Tianshu-3.13-sandbox\app\rivet-runtime\cli\entry.js serve --port 58582  ← 桌面端
+PID 29348  D:/AIchat/Tianshu-3.13-sandbox/app/rivet-runtime/cli/entry.js serve --port 3210    ← 本桥
+```
+这解释了为什么换到它之后凭据就能读：**桌面端 home 的加密格式正是这份 runtime 写的**。
+（`sandbox` 只是目录名，非临时目录——自 9-10 起稳定存在，桌面端此刻正从它启动。）
+
+### 二、新增：长任务进度上报
+
+桥此前**只在整轮跑完后**才发消息；天枢一轮可跑几分钟，悬停期微信端完全静默。
+
+- **新增 `src/progress.mjs`**：把 serve 事件流折叠成一条可读进度。
+  数据源优先级：`todo_state`（agent 自己的任务清单，带 `pending/in_progress/completed`）
+  → 退回 `tool_use` 流水。
+- **上报纪律默认从严**（每条都是用户手机上的一次打扰）：`< 60s` 沉默 / 间隔 `≥ 60s` / 无新信息不重发。
+  配置在 `config.local.json` 的 `progress` 段（`enabled` / `startAfterMs` / `minIntervalMs`），**改完重启桥**。
+- **`src/main.mjs` 接线**：`runTurn` 新增 `onProgress`，终态判定改用 `isTurnTerminal`。
+
+### 三、验证证据（真实运行）
+
+- **`npm test`：185/185 通过**（基线 159 + 新增 26）。
+- **三轮 RED 检验**（确认守卫可被测试捕获）：禁用「短任务沉默」→ 2 项红；删「有工具在跑不放弃」→ 1 项红；
+  去掉 `isFinal` 判断 → 2 项红。均还原后转绿。
+- **cli 通道用户级验收（不依赖微信）**：桥自带 `cli` 通道走**同一套 `main.mjs → runTurn` 代码**，
+  用它做端到端验收——4 步任务（4×`sleep 25`）实测：
+  - `t+60s` 产出 `⏳ 处理中 · 1分00秒 · 第 3 步` + 最近三步流水
+  - `t+82s` 的**最终汇总完整投递**（4 行表格）
+- **bug #4 的直接复现**：探针在真实事件流上并行跑新旧判定 —— 旧逻辑 `t+20.4s` 放弃、新逻辑跑满 `t+42.2s` 正常收尾。
+- **bug #5 的字段证据**：`curl /sessions/:id/events` 逐条打出 5 个 `turn_complete` 及其 `isFinal` 值。
+
+### 四、遗留 / 未做
+
+| 项 | 状态 |
+|---|---|
+| **微信端实测进度上报** | **未验**（cli 通道已验，微信通道本身待用户发一条长任务确认） |
+| 换绑后桥不自动重载凭据 | **未修**（已在故障表 #3 记录 workaround：重启 + 删游标）。要根治需在桥里加凭据变更检测 |
+| `updates-buf.json` 原子写的 EPERM | 良性噪声（该轮游标不落盘、下轮重试成功），仅留 `.tmp` 垃圾。未修 |
+| 桌面端会话内容为空 | 已提 upstream **#274**，见下节 |
+| 控制台 8899 | 本会话起的临时进程，会话结束即停；绑定已完成，不影响收发 |
+
+### 五、提交记录（本会话）
+
+```
+d4b00ee feat(progress): 长任务定期进度上报，并修复长工具导致轮次被误判终止
+6b69ba6 chore(progress): 节拍调整为每分钟一次（原 20s/25s 会对着普通对话误报）
+5c655a2 fix(bridge): 多步任务只回第一句就断——turn_complete 需按 isFinal 判终态
+ee6f6cd docs(handoff): 更正桌面端可见性结论——#205 已关，能力已进 runtime
+d7fd14d docs(handoff): 更正现象描述并记录 upstream issue #274
+```
 
 ---
 
