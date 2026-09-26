@@ -8,6 +8,7 @@ import {
   renderProgress,
   createProgressTracker,
   shouldAbandonTurn,
+  isTurnTerminal,
   DEFAULT_START_AFTER_MS,
   DEFAULT_MIN_INTERVAL_MS,
   DEFAULT_SILENT_TIMEOUT_MS,
@@ -224,4 +225,59 @@ test('shouldAbandonTurn：阈值可覆盖', () => {
     shouldAbandonTurn({ idleMs: 500, freshCount: 0, pendingToolCount: 0, thresholdMs: 100 }),
     true,
   )
+})
+
+/* ------------- 终态判定（2026-09-26 多步任务丢最终回复修复） ------------- */
+
+test('isTurnTerminal：isFinal=false 是中间 turn，不算整轮结束', () => {
+  // 实测：一次三步骤任务发出 4 个 turn_complete，前三个 isFinal=false。
+  // 把中间 turn 当终态会让 runTurn 在第一个工具结束后返回，最终汇总整段丢失。
+  assert.equal(
+    isTurnTerminal({
+      type: 'turn_complete',
+      data: { turnNumber: 1, isFinal: false, usage: { output_tokens: 341 } },
+    }),
+    false,
+  )
+})
+
+test('isTurnTerminal：isFinal=true 才是整轮结束', () => {
+  assert.equal(
+    isTurnTerminal({ type: 'turn_complete', data: { turnNumber: 1, isFinal: true } }),
+    true,
+  )
+})
+
+test('isTurnTerminal：isFinal 缺失按终态处理（兼容旧版 serve）', () => {
+  assert.equal(isTurnTerminal({ type: 'turn_complete', data: {} }), true)
+  assert.equal(isTurnTerminal({ type: 'turn_complete' }), true)
+})
+
+test('isTurnTerminal：error / aborted 是终态', () => {
+  assert.equal(isTurnTerminal({ type: 'error', data: { error: 'x' } }), true)
+  assert.equal(isTurnTerminal({ type: 'aborted', data: {} }), true)
+})
+
+test('isTurnTerminal：其余事件都不是终态', () => {
+  for (const type of ['user', 'status', 'text_delta', 'tool_use', 'tool_result', 'thinking_delta', 'phase', 'todo_state', 'goal_state']) {
+    assert.equal(isTurnTerminal({ type, data: {} }), false, `${type} 不该是终态`)
+  }
+  assert.equal(isTurnTerminal(null), false)
+})
+
+test('isTurnTerminal：整轮 4 个 turn_complete 只有最后一个收尾（真实序列回归）', () => {
+  // 逐字取自实测事件流（20260926bfe9acae13d8）。
+  const sequence = [
+    { type: 'text_delta', data: { text: '我先执行第一条。' } },
+    { type: 'tool_use', data: { id: 'c1', name: 'bash' } },
+    { type: 'turn_complete', data: { turnNumber: 1, isFinal: false } },
+    { type: 'tool_use', data: { id: 'c2', name: 'bash' } },
+    { type: 'turn_complete', data: { turnNumber: 1, isFinal: false } },
+    { type: 'tool_use', data: { id: 'c3', name: 'bash' } },
+    { type: 'turn_complete', data: { turnNumber: 1, isFinal: false } },
+    { type: 'text_delta', data: { text: '三条命令已按顺序执行完毕…' } },
+    { type: 'turn_complete', data: { turnNumber: 1, isFinal: true } },
+  ]
+  const terminalIndexes = sequence.map((e, i) => (isTurnTerminal(e) ? i : -1)).filter((i) => i >= 0)
+  assert.deepEqual(terminalIndexes, [8], '只有最后一个 turn_complete 该收尾')
 })

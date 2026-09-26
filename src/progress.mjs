@@ -115,6 +115,29 @@ export function renderProgress({ todos = null, steps = [], stepCount = 0, elapse
 }
 
 /**
+ * 这条事件是否代表「整轮结束」。
+ *
+ * 天枢一轮里**每个工具调用后都会发 turn_complete**——实测一次三步骤任务发出 4 个
+ * turn_complete，前三个 data.isFinal === false，只有最后一个 true：
+ *
+ *   t+3.0s  tool_use(bash) → t+28.6s turn_complete isFinal=false
+ *   t+29.7s tool_use(bash) → t+54.9s turn_complete isFinal=false
+ *   t+55.7s tool_use(bash) → t+80.9s turn_complete isFinal=false
+ *   t+82.3s text_delta（最终汇总）→ t+86.5s turn_complete isFinal=true
+ *
+ * 把中间 turn 当终态会让 runTurn 在第一个工具结束后就返回：最终回复整段丢失，
+ * 进度上报也永远等不到阈值（用户看到的是"只回了半句话就没了"）。
+ *
+ * isFinal 缺失时按终态处理（兼容不携带该字段的旧版 serve）。
+ */
+export function isTurnTerminal(event) {
+  if (!event) return false
+  if (event.type === 'error' || event.type === 'aborted') return true
+  if (event.type !== 'turn_complete') return false
+  return event.data?.isFinal !== false
+}
+
+/**
  * 本轮是否该放弃等待（静默判定的纯函数形式，便于单测锁住这个易碎的判据）。
  *
  * 三个条件**同时**成立才放弃：

@@ -25,6 +25,7 @@ import { createStore as createIlinkStore } from './core/ilink-creds.mjs'
 import {
   createProgressTracker,
   shouldAbandonTurn,
+  isTurnTerminal,
   DEFAULT_START_AFTER_MS,
   DEFAULT_MIN_INTERVAL_MS,
 } from './progress.mjs'
@@ -112,7 +113,9 @@ async function main() {
           if (note) await sendText(chatId, note)
         }
       }
-      const terminal = fresh.find((e) => e.type === 'turn_complete' || e.type === 'error' || e.type === 'aborted')
+      // 终态判定走 isTurnTerminal：一轮里每个工具调用后都会发 turn_complete，
+      // 只有 isFinal 的那个才是整轮结束（细节见 progress.mjs）。
+      const terminal = fresh.find(isTurnTerminal)
       if (terminal) { await flush(); return { terminal: terminal.type, lastEmittedAt } }
       // 流已停但还没终态：再等一会；完全静默（且无在跑的工具）才返回
       if (shouldAbandonTurn({
