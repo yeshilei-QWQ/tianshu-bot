@@ -679,7 +679,28 @@ package.json             根 manifest（harness 要求清单在仓库根）
 > 另一个坑：换端口重启 serve 前要先杀旧的，否则 `EADDRINUSE`，而验收会打到**旧进程**上，
 > 表现为"改了没效果"。
 
-### 六、遗留与限制（**别误读成"GUI 原生"**）
+### 六、补跑新 CLI 路径时发现的两个真问题（已修，见 commit `0a3adf6`）
+
+`main.mjs` 抽出库入口（`5604896`）后，我只跑了单测与**插件路径**，**没跑过新 CLI**。
+补跑时暴露两处——**都不是重构引入的，而是本来就有的**，只是原先没人走到那条路径：
+
+1. **自然退出不释放锁**：`releaseLock` 只在 SIGINT/SIGTERM 的 shutdown 里调；stdin 关闭
+   导致的自然退出（exit 0、无信号）会把 `bridge.lock` 留盘。有「持有者已死则接管」
+   兜底（**实测自愈成立**），但残留锁撞上 **pid 复用**会被误判成「已被占用」。
+   → 修：收尾抽成 `cleanup`，注册 `process.once('exit')`。
+
+2. **配置漏写 `channels.ilink.stateDir` 时运行时崩**：`createStore` 直接
+   `path.resolve(stateDir)` → `undefined` 抛 `ERR_INVALID_ARG_TYPE`。而
+   `docs/wechat-ilink.md:36` 承诺「缺省落 `~/.dsh/tianshu-ilink`（由 ilink-creds.mjs
+   解析）」——**承诺没落到实现上**（`resolveStateDir` 只在 `bin/` 的登录 CLI 里用）。
+   更麻烦的是登录 CLI 用 `resolveStateDir`（写 `~/.dsh/…`），配置漏写时**两侧指向不同目录**。
+   → 修：`createStore` 改用 `resolveStateDir`；桥侧缺省改为**顶层 `stateDir`**（状态集中一处）。
+
+**教训（值得留）**：重构入口后，**单测绿 + 另一条宿主路径绿 ≠ 入口可用**。这次是
+"插件跑通了、单测跑通了，但 `node src/main.mjs` 从没真跑过"——两条路径的
+覆盖差集恰好是新 CLI。补跑成本只有几分钟，靠的是**想起来去跑**。
+
+### 七、遗留与限制（**别误读成"GUI 原生"**）
 
 | 项 | 状态 |
 |---|---|
@@ -690,7 +711,7 @@ package.json             根 manifest（harness 要求清单在仓库根）
 | `bin/` 里的登录 CLI 不在插件路径内 | 未绑定时要手动跑一次 `node bin/ilink-login.mjs` |
 | **⚠️ 单例锁会让工具退化** | 若已有别的消费者持锁（如独立进程的桥在跑），插件会**整体让位**：`wechat_status` 显示 `locked-by-<pid>`，而 `wechat_send` 因未初始化凭据会报"未登录"。即"桥在跑"与"插件工具可用"当前**互斥**——这是设计取舍（优先防重复消费 iLink 游标），若要两者并存得让插件复用既有桥的连接而不是自己起。 |
 
-### 七、为什么不能用「复制 home」来测（踩坑记录）
+### 八、为什么不能用「复制 home」来测（踩坑记录）
 
 初次搭验收环境时复制了 `config.json` + `provider-keys.json` + `secrets.json` 到新 home，
 结果模型不可用——因为 `secrets.json` 是**加密信封**，主密钥在 `.token-key.dpapi`（DPAPI
