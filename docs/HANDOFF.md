@@ -654,7 +654,32 @@ package.json             根 manifest（harness 要求清单在仓库根）
 - **未绑定路径**：无凭据时优雅待命并在 `wechat_status` 给出扫码命令（不报错、不影响宿主）。
 - **环境未被污染**：两个真实 home 的 `plugins/` 均为 0；真实桥未受影响。
 
-### 五、遗留与限制（**别误读成"GUI 原生"**）
+### 五、用户级验收（已执行）
+
+用临时 home（配置同源 + 插件装入）起 serve，**新建会话让 agent 真的去调工具**：
+
+```
+=== agent 实际调用过的工具 ===
+  · wechat_status  {}
+=== 工具返回 ===
+  [wechat_status] isError=false
+    模式：unbound（not-bound）
+    绑定：未绑定
+    缓冲消息：0 条
+    下一步：在 …\plugins\tianshu-bot 运行 `node bin/ilink-login.mjs` 完成微信扫码绑定
+```
+
+即：**插件工具能穿过 harness 真实管线被 agent 调用并拿到输出**。
+另外这次运行还顺带验证了单例守卫在真实场景生效（CLI 进程也加载了插件，
+日志显示 `已有消费者在跑（pid=…）` 后让位）。
+
+> 验收环境搭建时踩到一个坑，记下来省后人时间：把 `secrets.json` 复制到新 home 时**必须
+> 连 `.token-key.dpapi` 一起复制**，否则新 home 会生成新主密钥 → 解不开密文 →
+> `[secure-store] 凭据解密失败` → 会话报 `No usable API key for provider "km"`。
+> 另一个坑：换端口重启 serve 前要先杀旧的，否则 `EADDRINUSE`，而验收会打到**旧进程**上，
+> 表现为"改了没效果"。
+
+### 六、遗留与限制（**别误读成"GUI 原生"**）
 
 | 项 | 状态 |
 |---|---|
@@ -663,3 +688,11 @@ package.json             根 manifest（harness 要求清单在仓库根）
 | GUI 里的自定义面板 | **做不到**（需上游）——见 `proposal-native-channel.md` |
 | 微信端到端（插件形态） | **未实测**——需真实微信消息；独立进程形态此前已用户目视确认 |
 | `bin/` 里的登录 CLI 不在插件路径内 | 未绑定时要手动跑一次 `node bin/ilink-login.mjs` |
+| **⚠️ 单例锁会让工具退化** | 若已有别的消费者持锁（如独立进程的桥在跑），插件会**整体让位**：`wechat_status` 显示 `locked-by-<pid>`，而 `wechat_send` 因未初始化凭据会报"未登录"。即"桥在跑"与"插件工具可用"当前**互斥**——这是设计取舍（优先防重复消费 iLink 游标），若要两者并存得让插件复用既有桥的连接而不是自己起。 |
+
+### 七、为什么不能用「复制 home」来测（踩坑记录）
+
+初次搭验收环境时复制了 `config.json` + `provider-keys.json` + `secrets.json` 到新 home，
+结果模型不可用——因为 `secrets.json` 是**加密信封**，主密钥在 `.token-key.dpapi`（DPAPI
+保护，同用户可解但不会随 `secrets.json` 一起走）。补上该文件后 `pong` 正常。
+（该文件是**凭据主密钥**，不是 API token——别把它当 token 用。）
