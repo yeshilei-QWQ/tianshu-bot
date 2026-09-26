@@ -1,0 +1,381 @@
+// bridge.mjs — 桥的**库入口**（CLI 与 harness 插件共用）
+//
+// 为什么单独抽出来：桥有两种宿主形态——
+//   1. 独立进程（`node src/main.mjs`）——CLI 入口
+//   2. harness 插件（`plugin/index.js`）——在 tianshu 进程内被 import
+// 两边的接线（通道装配 / 一轮消息编排 / 会话映射 / 命令层）必须**只有一份**，
+// 否则 runTurn 那类承载不变量（isTurnTerminal、静默判定、进度节流）的逻辑会漂移。
+//
+// 与 main.mjs 的分工：main.mjs 只管「进程侧的事」——读 argv、打印、失败退出码；
+// 本模块只管「接线与生命周期」，不碰 process.exit、不读 process.argv。
+
+import { readFileSync, existsSync, writeFileSync, unlinkSync, mkdirSync } from 'node:fs'
+import { join, dirname, isAbsolute, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { TianshuClient } from './core/tianshu-client.mjs'
+import { ChatSessionStore } from './core/sessions.mjs'
+import { chunkText } from './core/chunk.mjs'
+import { resolveWorkspaceConfig } from './core/workspaces.mjs'
+import { createCommandHandler, isCommand } from './commands.mjs'
+import { makeRegistry } from './core/channels.mjs'
+import { CliChannel } from './channels/cli.mjs'
+import { AcpChannel } from './channels/acp.mjs'
+import { QqChannel } from './channels/qq.mjs'
+import { IlinkChannel } from './channels/ilink.mjs'
+import { resolveApprovalMode } from './approvals.mjs'
+import { handleApprovalEvent } from './approval-flow.mjs'
+import { createStore as createIlinkStore } from './core/ilink-creds.mjs'
+import {
+  createProgressTracker,
+  shouldAbandonTurn,
+  isTurnTerminal,
+  DEFAULT_START_AFTER_MS,
+  DEFAULT_MIN_INTERVAL_MS,
+} from './progress.mjs'
+
+const __dirname = dirname(fileURLToPath(import.meta.url))
+export const ROOT = join(__dirname, '..')
+export const DEFAULT_CONFIG_FILE = join(ROOT, 'config.local.json')
+
+export const TURN_TIMEOUT_MS = 5 * 60_000
+export const POLL_MS = 700
+// 一轮回复收集完再发，而不是逐 text_delta 发：微信侧短时间收到十几条碎片会触发限流
+// （实测 sendmessage ret=-2 prepare failed）。超长回复按 CHUNK_CHARS 切分；
+// 发送节奏由各通道自己把控（IlinkChannel 有 ≥2s 的最小间隔调速队列）。
+export const CHUNK_CHARS = 1500
+
+/**
+ * 把配置里的相对路径按**仓库根**（而非 cwd）解析。
+ *
+ * 为什么必须这样：config.local.json 里的 `stateDir: "./.state"` 是相对路径。
+ * CLI 形态下 cwd 就是仓库根，恰好对；但**插件形态下 cwd 是宿主进程的目录**
+ * （用户当时开着的任意项目），同一个 "./.state" 会指到完全无关的地方——
+ * 后果是读不到 iLink 凭据（通道起不来）、锁文件也换了位置（单例守卫失效）。
+ */
+export function absFromRoot(p) {
+  return isAbsolute(p) ? p : resolve(ROOT, p)
+}
+
+/**
+ * 读配置。**不读 argv**——插件宿主的 argv 是它自己的（`serve --port …`），
+ * 桥不能从中摘参数。调用方（CLI 或插件）负责把路径传进来。
+ */
+export function loadConfig(configPath = DEFAULT_CONFIG_FILE) {
+  if (!existsSync(configPath)) {
+    throw new Error(`config 不存在: ${configPath}（先 cp config.example.json config.local.json 并填写）`)
+  }
+  return JSON.parse(readFileSync(configPath, 'utf8'))
+}
+
+/**
+ * 由配置推导出「对宿主 serve 的可用连接」。
+ *
+ * 插件场景的发现顺序（2026-09-26 实测：端口在 argv、token 在 env）：
+ *   1. 显式传给 startBridge 的 override（最高优先）
+ *   2. 宿主进程的 `--port`（从 argv 解析）+ `RIVET_SERVER_TOKEN`
+ *   3. 配置文件里的 serve.baseUrl / serve.token
+ *
+ * 为什么需要 2：插件跑在 harness 进程内时，它**就在**那个 serve 里——连宿主自己
+ * 建的会话才是原生会话（看不到 #274 那种"外部会话"问题）。但桌面端 sidecar 的
+ * token 走 `opts.token` 而非 env，此时第 2 步拿不到 token，会落到第 3 步。
+ */
+export function resolveServeTarget(config, { argv = [], env = {}, override } = {}) {
+  if (override?.baseUrl && override?.token) return { ...override, source: 'override' }
+  const port = parsePortFromArgv(argv)
+  const envToken = env.RIVET_SERVER_TOKEN?.trim()
+  if (port && envToken) {
+    return { baseUrl: `http://127.0.0.1:${port}`, token: envToken, source: 'host-process' }
+  }
+  if (config?.serve?.baseUrl && config?.serve?.token) {
+    return { baseUrl: config.serve.baseUrl, token: config.serve.token, source: 'config' }
+  }
+  return null
+}
+
+/** 从 argv 里解析 `--port <n>`（宿主 serve 的监听端口）。 */
+export function parsePortFromArgv(argv = []) {
+  const i = argv.indexOf('--port')
+  if (i === -1 || i + 1 >= argv.length) return null
+  const n = Number.parseInt(argv[i + 1], 10)
+  return Number.isFinite(n) && n > 0 && n <= 65535 ? n : null
+}
+
+/* ------------------------------ 单例守卫 ------------------------------ */
+
+/** pid 是否活着。`process.kill(pid, 0)` 不发信号，只做存在性探测。 */
+export function isPidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (err) {
+    // EPERM = 进程存在但无权限（仍算活着）；ESRCH = 不存在
+    return err?.code === 'EPERM'
+  }
+}
+
+/**
+ * 抢单例锁。返回 `{ ok: true }` 或 `{ ok: false, holderPid }`。
+ *
+ * 为什么必须有它：桌面端 sidecar、bot 的 serve、TUI **共用一个 home**，插件会被
+ * 每个进程各加载一次 → 不加锁就会起 N 个桥，重复消费 iLink 游标、重复回消息。
+ * 锁文件里记 pid，持有者已死则接管（崩溃后不留死锁）。
+ */
+export function acquireLock(lockPath, { pid = process.pid, isAlive = isPidAlive } = {}) {
+  try {
+    if (existsSync(lockPath)) {
+      const holder = Number.parseInt(readFileSync(lockPath, 'utf8').trim(), 10)
+      if (Number.isInteger(holder) && holder !== pid && isAlive(holder)) {
+        return { ok: false, holderPid: holder }
+      }
+      // 持有者已死或就是自己 → 接管
+    }
+    // 父目录可能还不存在（首次运行 / 插件刚装上）——不建就会 ENOENT，
+    // 而调用方会把"写不进去"误读成"锁被占"。
+    mkdirSync(dirname(lockPath), { recursive: true })
+    writeFileSync(lockPath, String(pid))
+    return { ok: true }
+  } catch (err) {
+    return { ok: false, error: err?.message ?? String(err) }
+  }
+}
+
+/** 释放锁（只删自己的——避免把接管者的锁删掉）。 */
+export function releaseLock(lockPath, { pid = process.pid } = {}) {
+  try {
+    if (!existsSync(lockPath)) return false
+    const holder = Number.parseInt(readFileSync(lockPath, 'utf8').trim(), 10)
+    if (holder !== pid) return false
+    unlinkSync(lockPath)
+    return true
+  } catch {
+    return false
+  }
+}
+
+/* ------------------------------ 一轮消息编排 ------------------------------ */
+
+/**
+ * 造 `runTurn`。抽成工厂是为了**可测**：注入 fake client 与假时钟就能锁住
+ * 终态判定 / 静默判定 / 进度节流这些易碎行为（它们此前只靠端到端验证）。
+ *
+ * 返回的 runTurn(sessionId, chatId, sendText, since, { ask }) →
+ *   { terminal, lastEmittedAt }
+ */
+export function createTurnRunner({ client, policy = 'skip', progressCfg = {}, now = Date.now, sleep } = {}) {
+  const progressEnabled = progressCfg.enabled !== false
+  const nap = sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)))
+
+  return async function runTurn(sessionId, chatId, sendText, since, { ask, terminalTimeoutMs = TURN_TIMEOUT_MS } = {}) {
+    const seen = new Set(since ? since.map((e) => e.seq ?? e.ts ?? JSON.stringify(e)) : [])
+    const deadline = now() + terminalTimeoutMs
+    let lastEmittedAt = now()
+    let buffer = '' // 累积本轮的 text_delta，避免逐片发消息触发 IM 限流
+    const pendingTools = new Set() // 已 tool_use、尚未 tool_result 的工具调用
+    // 进度跟踪器按轮新建：计时从这一轮开始，不跨轮累积。
+    const tracker = progressEnabled
+      ? createProgressTracker({
+          startAfterMs: progressCfg.startAfterMs ?? DEFAULT_START_AFTER_MS,
+          minIntervalMs: progressCfg.minIntervalMs ?? DEFAULT_MIN_INTERVAL_MS,
+          now,
+        })
+      : null
+
+    async function flush() {
+      const full = buffer
+      buffer = ''
+      if (!full.trim()) return
+      for (const piece of chunkText(full, CHUNK_CHARS)) {
+        await sendText(chatId, piece)
+      }
+    }
+
+    while (now() < deadline) {
+      const events = await client.events(sessionId)
+      const fresh = events.filter((e) => !seen.has(e.seq ?? e.ts ?? JSON.stringify(e)))
+      for (const e of fresh) seen.add(e.seq ?? e.ts ?? JSON.stringify(e))
+      // 收到任何事件都说明流还活着（不只是 text_delta）——工具调用本身就是活动信号。
+      if (fresh.length > 0) lastEmittedAt = now()
+      for (const e of fresh) {
+        // 工具配对：tool_use 记入、tool_result 销账。有未销账的工具时即使长时间无事件
+        // 也不能判静默——那是工具正在跑（长命令期间 serve 本就不发事件）。
+        if (e.type === 'tool_use' && e.data?.id) pendingTools.add(e.data.id)
+        if (e.type === 'tool_result' && e.data?.id) pendingTools.delete(e.data.id)
+
+        if (e.type === 'approval_required' && e.data?.requestId) {
+          await handleApprovalEvent({ event: e, chatId, policy, client, sessionId, sendText, ask })
+          continue
+        }
+        if (e.type === 'text_delta' && typeof e.data?.text === 'string') {
+          buffer += e.data.text
+        }
+        // 长任务进度：tracker 自己决定该不该发（短任务沉默 / 节流 / 无新信息），
+        // 这里只管把到点的那条发出去。
+        if (tracker) {
+          const note = tracker.observe(e)
+          if (note) await sendText(chatId, note)
+        }
+      }
+      // 终态判定走 isTurnTerminal：一轮里每个工具调用后都会发 turn_complete，
+      // 只有 isFinal 的那个才是整轮结束（细节见 progress.mjs）。
+      const terminal = fresh.find(isTurnTerminal)
+      if (terminal) { await flush(); return { terminal: terminal.type, lastEmittedAt } }
+      // 流已停但还没终态：再等一会；完全静默（且无在跑的工具）才返回
+      if (shouldAbandonTurn({
+        idleMs: now() - lastEmittedAt,
+        freshCount: fresh.length,
+        pendingToolCount: pendingTools.size,
+      })) {
+        await flush()
+        return { terminal: 'silent-timeout', lastEmittedAt }
+      }
+      await nap(POLL_MS)
+    }
+    await flush()
+    return { terminal: 'timeout', lastEmittedAt }
+  }
+}
+
+/* ------------------------------ 启动桥 ------------------------------ */
+
+/** 建通道注册表（按 config.channels[].enabled 装配）。导出便于单测。 */
+export function buildRegistry(config, { ilinkCreds, botAgent = 'Tianshu Weixin Channel' } = {}) {
+  const registry = makeRegistry()
+  const factories = {
+    cli: () => new CliChannel(),
+    acp: () => new AcpChannel(),
+    qq: () => new QqChannel(),
+    ilink: () => new IlinkChannel({ creds: ilinkCreds, botAgent }),
+  }
+  for (const [id, factory] of Object.entries(factories)) {
+    if (config.channels?.[id]?.enabled) registry.register(factory())
+  }
+  return registry
+}
+
+/**
+ * 起桥（库形态）。**不调 process.exit、不打印**——日志与退出码是调用方的事。
+ *
+ * @returns {Promise<{ok:true, ...}|{ok:false, reason:string, holderPid?:number}>}
+ *   ok:false 是**正常结果**（单例锁被占 / 通道未启用），不是异常。
+ */
+export async function startBridge({
+  configPath = DEFAULT_CONFIG_FILE,
+  config: injectedConfig,
+  serveOverride,
+  onLog = () => {},
+  singleInstance = true,
+  argv = [],
+  env = process.env,
+  lockPath: lockPathOverride,
+  now,
+  sleep,
+} = {}) {
+  const config = injectedConfig ?? loadConfig(configPath)
+  const stateDir = absFromRoot(config.stateDir ?? './.state')
+
+  // ── 单例守卫 ──
+  const lockPath = lockPathOverride ?? join(stateDir, 'bridge.lock')
+  if (singleInstance) {
+    const got = acquireLock(lockPath)
+    if (!got.ok) {
+      const why = got.error
+        ? `锁不可用（${got.error}）`
+        : `已有实例在跑（pid=${got.holderPid}）`
+      onLog(`[bridge] 跳过启动：${why}`)
+      return { ok: false, reason: 'locked', holderPid: got.holderPid, lockPath }
+    }
+  }
+
+  try {
+    const target = resolveServeTarget(config, { argv, env, override: serveOverride })
+    if (!target) {
+      if (singleInstance) releaseLock(lockPath)
+      return { ok: false, reason: 'no-serve-target' }
+    }
+    const client = new TianshuClient({ baseUrl: target.baseUrl, token: target.token })
+    const store = new ChatSessionStore(join(stateDir, 'chat-sessions.jsonl'))
+    // iLink 凭据目录同样要绝对化（配置里是 "./.state"）；未配置时交给 createIlinkStore 走默认。
+    const ilinkStateDirCfg = config.channels?.ilink?.stateDir
+    const ilinkCreds = createIlinkStore(ilinkStateDirCfg ? absFromRoot(ilinkStateDirCfg) : undefined)
+    const registry = buildRegistry(config, { ilinkCreds })
+
+    const policy = config.approvals?.policy ?? 'skip'
+    const approvalMode = resolveApprovalMode(policy)
+    const runTurn = createTurnRunner({ client, policy, progressCfg: config.progress ?? {}, now, sleep })
+
+    const handleCommand = createCommandHandler({
+      client,
+      store,
+      wsConfig: resolveWorkspaceConfig(config.workspaces),
+      defaultCwd: config.serve.cwd,
+      serverCfg: { model: config.serve.model, approvalMode },
+    })
+
+    for (const ch of registry.all()) {
+      ch.setHandler(async (chatId, text) => {
+        try {
+          // 斜杠命令交给命令层（工作区切换 / 会话管理），不再散发消息
+          if (isCommand(text)) {
+            await handleCommand({ chatId, text, send: (c, t) => ch.sendText(c, t) })
+            return
+          }
+          let sessionId = store.get(chatId)
+          if (!sessionId) {
+            const cwd = store.getCwd(chatId) ?? config.serve.cwd
+            sessionId = await client.createSession({
+              cwd,
+              title: `tianshu-bot:${chatId}`,
+              model: config.serve.model,
+              approvalMode,
+            })
+            store.set(chatId, sessionId)
+            await ch.sendText(chatId, `（会话已建 ${sessionId}｜工作区 ${cwd}）`)
+          }
+          // 关键：/events 返回整个会话的累积事件。必须在 prompt 之前取一次快照作为
+          // `since` 游标，否则每轮都会把历史所有 text_delta 当成新回复重发一遍
+          // （表现为回复超长、被切多条、触发 iLink 限流，且用户收到重复的历史内容）。
+          const before = await client.events(sessionId)
+          await client.prompt(sessionId, text)
+          const { terminal } = await runTurn(sessionId, chatId, (c, t) => ch.sendText(c, t), before, {
+            ask: (c, q) => ch.askQuestion(c, q),
+          })
+          // 仅在有异常终态时补一句提示；turn_complete 不发（此前无条件 sendText('')，
+          // 空消息被 iLink 判为 invalid arguments 并触发无谓重试）。
+          if (terminal !== 'turn_complete') {
+            await ch.sendText(chatId, `\n[${terminal}]`)
+          }
+        } catch (err) {
+          try { await ch.sendText(chatId, `[桥错误] ${err.message}`) } catch { /* channel dead */ }
+        }
+      })
+      await ch.start()
+      onLog(`[bridge] channel ${ch.id} started`)
+    }
+
+    onLog(`[bridge] ready. serve: ${target.baseUrl} (via ${target.source})`)
+
+    let stopped = false
+    return {
+      ok: true,
+      config,
+      client,
+      store,
+      registry,
+      channels: registry.all(),
+      serveTarget: target,
+      lockPath,
+      stop() {
+        if (stopped) return
+        stopped = true
+        for (const ch of registry.all()) {
+          try { ch.stop?.() } catch { /* best-effort */ }
+        }
+        if (singleInstance) releaseLock(lockPath)
+      },
+    }
+  } catch (err) {
+    if (singleInstance) releaseLock(lockPath)
+    throw err
+  }
+}
