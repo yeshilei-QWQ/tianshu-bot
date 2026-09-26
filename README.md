@@ -36,6 +36,15 @@ sequenceDiagram
 
 > 「游标」那一步是关键：`/events` 返回**累积**事件，不先取快照就会把历史回复重发一遍。
 
+## 文档导航
+
+| 想了解 | 看 |
+|---|---|
+| **把它接进天枢（原生通道方案）** | `docs/proposal-native-channel.md`——现状/卡点/建议改动面/可直接复用的模块 |
+| 交接与排障（含 5 个真实故障的根因与修法） | `docs/HANDOFF.md` |
+| iLink 协议笔记 + 扫码流程 | `docs/wechat-ilink.md` |
+| 面向接手维护者 | `docs/MAINTAINER.md` |
+
 ## 已实现
 
 - **iLink 微信通道**：腾讯官方 ClawBot/iLink 协议，扫码绑定 + 消息收发 + 回复投递（**真机已验证**）。
