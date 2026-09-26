@@ -595,3 +595,71 @@ this.sessions.set(id, {
   （存储格式正常，非问题。）
 - 桌面端 sidecar 端口是**动态**的（HANDOFF 前文记 57671，今天 58582）；`--port` 在进程命令行里可直接读到。
 - 本机有两个 serve 共用同一 home：bot 的 `3210`（token 在 `~/.rivet-serve-token`），桌面端的动态端口（token 取不到）。
+
+---
+
+## 2026-09-26 续之二 —— 插件形态落地（「装一次就随天枢启动」）
+
+> 用户方向的演变：先要「接进 tianshu-harness」→ 再要「**GUI 原生功能**」→
+> 我核实后确认原生 GUI 需上游改代码（见 `proposal-native-channel.md`）→
+> 用户决定**不提 PR，直接做进本仓私仓**。于是落地为**插件形态**。
+
+### 一、为什么是插件（而不是别的）
+
+| 想要的效果 | 可行性 | 依据 |
+|---|---|---|
+| 加进桌面 GUI 的**自定义面板** | ✗ 需上游 | 插件 ABI 无 UI 贡献能力；`src/plugins/` 无路由注入点；artifact 路由只读；前端压缩在 30MB+ exe 内 |
+| **随天枢启动 + GUI 里可用工具** | ✓ 本仓可做 | 插件被 `import()` 进宿主进程；`/plugins/installed` 正是给桌面设置页读的 |
+| 上游原生通道 | 已搁置 | 用户明确「不提 PR」 |
+
+### 二、实现（本仓）
+
+```
+plugin/index.js          插件入口：3 个工具 + 启动编排（薄组装层）
+src/plugin-runtime.mjs   可测零件：掩码 / 环形缓冲 / 后台轮询
+src/bridge.mjs           库入口：从 main.mjs 抽出的接线（CLI 与插件共用）
+package.json             根 manifest（harness 要求清单在仓库根）
+```
+
+- **两种模式自动择一**（无需配置）：
+  - **完整桥**：宿主进程能给出 serve 目标 → 消息自动转发（与独立进程等价）
+  - **工具模式**：拿不到 token → 后台收消息进缓冲，agent 用 `wechat_inbox` 取
+- **工具**：`wechat_status`（诊断）/ `wechat_inbox`（取消息）/ `wechat_send`（发消息，需确认）
+- **单例守卫**：`.state/bridge.lock`（pid 存活检测 + 死锁接管）——iLink 游标是共享文件，多消费者会重复消费
+
+### 三、实测发现的两个真问题（都已修 + 有回归测试）
+
+1. **相对路径在插件场景会指错地方**：`config.local.json` 的 `stateDir: "./.state"` 是相对
+   cwd 的。CLI 形态下 cwd 就是仓库根，恰好对；**插件形态下 cwd 是宿主进程的目录**
+   （用户当时开着的任意项目）→ 读不到 iLink 凭据、锁文件也换了位置。
+   修：`absFromRoot()` 统一按 **仓库根**解析。
+
+2. **`acquireLock` 不建父目录** → 首次运行（`.state` 还不存在）时 `writeFileSync` ENOENT，
+   而调用方把"写不进去"**误读成"锁被占"**，报出 `pid=undefined` 这种无法排查的信息。
+   修：`mkdirSync` + 区分 `error` / `holderPid` 两条路径。
+   （这个是 E2E 跑出来的——单测当时全绿，因为没人测"父目录不存在"。）
+
+### 四、验证证据（真实运行）
+
+- **`npm test`：212/212 通过**（基线 185 + bridge 19 + plugin-runtime 8）。
+- **RED 校验**：删掉 `mkdirSync` 那行 → 1 项变红；还原 → 绿。
+- **E2E（用 harness 真实加载）**：临时 home 装上 → serve 启动日志出现
+  `[wechat-bridge] …`，`GET /plugins/installed` 返回
+  `tianshu-bot v0.2.0 | 工具数 3 → wechat_status, wechat_inbox, wechat_send`；
+  宿主正常监听、0 会话（插件不越权建会话）。
+- **真实安装路径（huiliyi37 会走的）**：
+  - preflight → `{"ok":false,"error":"Confirmation required..."}` + 回显 manifest
+  - `confirm:true` → `{"ok":true,"message":"Installed \"tianshu-bot\". Available on next session start."}`
+  - 安装产物含 `node_modules`（npm install 跑过）、**不含** `config.local.json`
+- **未绑定路径**：无凭据时优雅待命并在 `wechat_status` 给出扫码命令（不报错、不影响宿主）。
+- **环境未被污染**：两个真实 home 的 `plugins/` 均为 0；真实桥未受影响。
+
+### 五、遗留与限制（**别误读成"GUI 原生"**）
+
+| 项 | 状态 |
+|---|---|
+| 出现在 GUI **设置 → 插件** 列表 | **未验证**——桌面端前端在压缩 exe 内，无法确认它是否列出非官方预设插件 |
+| 桌面端能否走「完整桥」 | **未验证**——取决于桌面 sidecar 是否也把 token 放进 env；实测它走 `opts.token`，故预期落在工具模式 |
+| GUI 里的自定义面板 | **做不到**（需上游）——见 `proposal-native-channel.md` |
+| 微信端到端（插件形态） | **未实测**——需真实微信消息；独立进程形态此前已用户目视确认 |
+| `bin/` 里的登录 CLI 不在插件路径内 | 未绑定时要手动跑一次 `node bin/ilink-login.mjs` |

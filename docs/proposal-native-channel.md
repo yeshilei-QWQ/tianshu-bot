@@ -90,7 +90,7 @@ src/server/serve.ts:931            // Remote-info route (P1 Mobile Remote)：桌
 
 | 阶段 | 状态 |
 |---|---|
-| 现在 | 独立进程桥可用。插件形态可作为**过渡**（提供工具 + 随 app 启动），但不解决 GUI 可见性 |
+| ~~插件形态可作为过渡~~ | **已实现并实测安装通过**（见 `docs/HANDOFF.md` 的「插件形态落地」节）：`POST /plugins/install` 装上即随天枢启动，并在聊天里提供 `wechat_status` / `wechat_inbox` / `wechat_send` 三个工具。**但它进不了 GUI 的设置/面板界面**——只出现在 `/plugins/installed` 这一层。 |
 | 改造后 | 通道内置；独立进程形态保留为调试/无 GUI 环境（如 Linux 服务器）的降级路径 |
 | 回退 | 通道是加法：关掉 `channels.wechat.enabled` 即回到现状，无破坏性改动 |
 

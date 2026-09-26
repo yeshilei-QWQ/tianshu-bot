@@ -55,6 +55,7 @@ sequenceDiagram
   节流参数在 `config.local.json` 的 `progress` 段（`enabled` / `startAfterMs` / `minIntervalMs`），**改完重启桥**。
   短任务（< 60s）默认**不打扰**。
 - **链路自检**：`src/smoke.mjs` 绕过 IM 直接验证「建会话 → prompt → 收文本」。
+- **可作为 tianshu 插件安装**：见下方「装成 tianshu 插件」——随天枢启动，并在 GUI 聊天里提供微信收发工具。
 
 ```
 bin/console.mjs          本地控制台（连接/绑定解绑/工作区勾选）
@@ -131,19 +132,21 @@ node bin/console.mjs --open      # 默认 8899，--open 用默认浏览器打开
 
 ## 测试
 
-`npm test`（`node --test`）—— **185 项单测**：
+`npm test`（`node --test`）—— **212 项单测**：
 
 | 文件 | 项 | 覆盖 |
 |---|---|---|
 | `progress.test.mjs` | 26 | 长任务进度上报（节流/清单渲染）+ 终态判定 `isTurnTerminal` + 静默判定 `shouldAbandonTurn` |
 | `console.test.mjs` | 21 | 控制台 API（连接/工作区/绑定解绑）与页面结构 |
 | `commands.test.mjs` | 19 | 微信命令层（8 条命令 + 解析/渲染） |
+| `bridge.test.mjs` | 19 | 库入口：serve 目标解析 / 单例锁 / 一轮编排（终态·静默·进度·游标） |
 | `autostart.test.mjs` | 16 | 自启 supervisor（启动规格/端口等待/重启决策） |
 | `tianshu-client.test.mjs` | 16 | serve REST 协议契约（含会话管理） |
 | `workspaces.test.mjs` | 11 | 工作区解析 / `allowedRoots` 白名单 |
 | `ilink-client.test.mjs` | 10 | iLink 协议客户端 |
 | `sessions.test.mjs` | 8 | `chatId → {sessionId, cwd}` 持久化 |
 | `approval-flow.test.mjs` | 8 | ask/deny 审批流 |
+| `plugin-runtime.test.mjs` | 8 | 插件态零件：掩码 / 环形缓冲 / 后台轮询（错误不中断、未登录即抛） |
 | `chunk.test.mjs` | 7 | 长回复切分 |
 | `ilink-creds.test.mjs` | 7 | 凭据存储 / 解绑 |
 | `approvals.test.mjs` | 6 | 审批策略与脱敏描述 |
@@ -162,6 +165,37 @@ node bin/console.mjs --open      # 默认 8899，--open 用默认浏览器打开
 npm run smoke -- --dry     # 只做配置自检，不连 serve（无环境也能跑）
 npm run smoke              # 真连 serve 走一遍，退出码 0=通 / 1=链路失败 / 2=配置有问题
 ```
+
+## 装成 tianshu 插件（推荐——随天枢启动，GUI 里可用）
+
+除独立进程形态外，本仓也可作为 **tianshu 插件**安装：装上后桥随天枢启动，
+并在 GUI 聊天里给 agent 三个工具（`wechat_status` / `wechat_inbox` / `wechat_send`）。
+
+```bash
+# 指向运行中的天枢（需 token）。端口按实际改。
+curl -X POST http://127.0.0.1:3210/plugins/install \
+  -H "Authorization: Bearer $RIVET_SERVER_TOKEN" -H "Content-Type: application/json" \
+  -d '{"source":{"kind":"git","url":"https://github.com/yeshilei-QWQ/tianshu-bot"},"confirm":true}'
+```
+
+要在装之前先看权限声明，把 `confirm` 去掉再调一次即可（preflight 会回显 manifest）。
+
+**装上后的两种运行模式**（自动择一，无需配置）：
+
+| 模式 | 何时 | 行为 |
+|---|---|---|
+| **完整桥** | 能从宿主进程拿到 serve 目标（`argv` 里的 `--port` + env 的 `RIVET_SERVER_TOKEN`） | 微信消息**自动转发**给 agent，回复自动回投——与独立进程形态等价 |
+| **工具模式** | 拿不到 token（典型：桌面端 sidecar 的 token 走 `opts.token` 而非 env） | 只后台收消息进缓冲，由 agent 用 `wechat_inbox` 主动取；`wechat_send` 主动发 |
+
+> 两种模式的差别是**实测出来的**：桌面端 sidecar 自己启动时把 token 作为参数传，
+> 进程环境变量里没有——所以插件在桌面端拿不到它，只能退化为工具模式。
+
+**前提**：先完成一次扫码绑定（`node bin/ilink-login.mjs`）——插件里没法弹二维码
+（工具调用会长时间阻塞），未绑定时它会待命并在 `wechat_status` 里给出该命令。
+
+**多进程安全**：桌面 sidecar / 独立 serve / TUI 共用一个 home，插件会被每个进程各加载
+一次。iLink 的游标是**共享文件**，多消费者会重复消费、重复回消息——所以用
+`.state/bridge.lock` 串行化，抢不到的进程静默让位（`wechat_status` 会显示 `locked-by-<pid>`）。
 
 ## 自启动（可选，本机运维）
 
