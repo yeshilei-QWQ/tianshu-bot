@@ -1,7 +1,7 @@
 // test/ilink-creds.test.mjs — 凭据存储单测（含解绑）
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, existsSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, existsSync, writeFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createStore, resolveStateDir } from '../src/core/ilink-creds.mjs'
@@ -46,6 +46,24 @@ test('坏 JSON 按无凭据处理（不抛）', () => {
   const dir = tmpDir()
   writeFileSync(join(dir, 'credentials.json'), '{bad')
   assert.equal(createStore(dir).loadCredentials(), null)
+})
+
+test('createStore：省略 stateDir 时走 resolveStateDir 缺省（不抛）', () => {
+  // 修因：此前 createStore 直接 path.resolve(stateDir) → 传 undefined 抛
+  // ERR_INVALID_ARG_TYPE，而文档承诺「缺省落 ~/.dsh/tianshu-ilink」。
+  assert.doesNotThrow(() => createStore())
+  assert.doesNotThrow(() => createStore(''))
+  const s = createStore()
+  assert.equal(s.dir, resolveStateDir(''), '应与 resolveStateDir 的缺省一致')
+  assert.match(s.dir, /tianshu-ilink$/, '缺省目录名应为 tianshu-ilink')
+})
+
+test('createStore：显式 stateDir 仍按原样解析', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'creds-'))
+  try {
+    const s = createStore(dir)
+    assert.equal(s.dir, dir)
+  } finally { rmSync(dir, { recursive: true, force: true }) }
 })
 
 test('resolveStateDir 优先显式值', () => {

@@ -295,9 +295,11 @@ export async function startBridge({
     }
     const client = new TianshuClient({ baseUrl: target.baseUrl, token: target.token })
     const store = new ChatSessionStore(join(stateDir, 'chat-sessions.jsonl'))
-    // iLink 凭据目录同样要绝对化（配置里是 "./.state"）；未配置时交给 createIlinkStore 走默认。
+    // iLink 凭据目录：优先 config.channels.ilink.stateDir，缺省落到**顶层 stateDir**
+    // （而非 ~/.dsh 或 undefined）——桥的所有状态本该在一处，且配置里漏写
+    // channels.ilink.stateDir 时不该改变行为，更不该崩。
     const ilinkStateDirCfg = config.channels?.ilink?.stateDir
-    const ilinkCreds = createIlinkStore(ilinkStateDirCfg ? absFromRoot(ilinkStateDirCfg) : undefined)
+    const ilinkCreds = createIlinkStore(ilinkStateDirCfg ? absFromRoot(ilinkStateDirCfg) : stateDir)
     const registry = buildRegistry(config, { ilinkCreds })
 
     const policy = config.approvals?.policy ?? 'skip'
@@ -356,6 +358,21 @@ export async function startBridge({
     onLog(`[bridge] ready. serve: ${target.baseUrl} (via ${target.source})`)
 
     let stopped = false
+    const cleanup = () => {
+      if (stopped) return
+      stopped = true
+      for (const ch of registry.all()) {
+        try { ch.stop?.() } catch { /* best-effort */ }
+      }
+      if (singleInstance) releaseLock(lockPath)
+    }
+    // 自然退出（stdin 关闭 / 事件循环空 / process.exit）也要收尾——只在 SIGINT/SIGTERM
+    // 里收会漏掉这些路径，把锁文件留在盘上。虽然 acquireLock 对"持有者已死"有接管
+    // 逻辑（实测自愈成立），但残留锁一旦撞上 **pid 复用**就会被误判成"已被占用"，
+    // 报出 `已有消费者在跑（pid=…）` 这种查不出原因的信息。handler 必须同步
+    // （'exit' 里只跑同步代码）——unlinkSync 满足。
+    process.once('exit', cleanup)
+
     return {
       ok: true,
       config,
@@ -363,16 +380,10 @@ export async function startBridge({
       store,
       registry,
       channels: registry.all(),
+      ilinkCreds, // 暴露以便断言/诊断凭据目录落在哪
       serveTarget: target,
       lockPath,
-      stop() {
-        if (stopped) return
-        stopped = true
-        for (const ch of registry.all()) {
-          try { ch.stop?.() } catch { /* best-effort */ }
-        }
-        if (singleInstance) releaseLock(lockPath)
-      },
+      stop: cleanup,
     }
   } catch (err) {
     if (singleInstance) releaseLock(lockPath)

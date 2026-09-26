@@ -12,6 +12,7 @@ import {
   acquireLock,
   releaseLock,
   createTurnRunner,
+  startBridge,
   DEFAULT_CONFIG_FILE,
   ROOT,
 } from '../src/bridge.mjs'
@@ -252,6 +253,82 @@ test('createTurnRunner：progress 关掉后一条都不发', async () => {
   const { sent, send } = collector()
   await run('s1', 'chat1', send, [])
   assert.deepEqual(sent, [])
+})
+
+/* ------------------------------ 启动/收尾（集成） ------------------------------ */
+
+test('startBridge：自然退出也释放锁（不留残留）', async () => {
+  // 实测踩过：只在 SIGINT/SIGTERM 里收尾 → stdin 关闭导致的自然退出会把
+  // bridge.lock 留在盘上。虽有死进程接管兜底，但撞上 pid 复用会误判"已被占用"。
+  const dir = mkdtempSync(join(tmpdir(), 'sb-'))
+  const lockPath = join(dir, 'bridge.lock')
+  // 不启任何通道（channels 全 false），也就不会真连网络。
+  const cfg = {
+    stateDir: dir,
+    serve: { baseUrl: 'http://127.0.0.1:1', token: 't', cwd: dir, model: 'm' },
+    channels: {},
+    progress: { enabled: false },
+  }
+  try {
+    const h = await startBridge({ config: cfg, singleInstance: true, lockPath })
+    assert.equal(h.ok, true)
+    assert.equal(existsSync(lockPath), true, '启动后应有锁')
+    // 模拟自然退出：手动触发 exit 处理器（等价于进程正常结束）
+    process.emit('exit', 0)
+    assert.equal(existsSync(lockPath), false, 'exit 后锁应被释放')
+    h.stop() // 幂等，不应抛
+  } finally { rmSync(dir, { recursive: true, force: true }) }
+})
+
+test('startBridge：stop() 后再触发 exit 不重复释放（幂等）', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'sb2-'))
+  const lockPath = join(dir, 'bridge.lock')
+  const cfg = {
+    stateDir: dir,
+    serve: { baseUrl: 'http://127.0.0.1:1', token: 't', cwd: dir, model: 'm' },
+    channels: {},
+    progress: { enabled: false },
+  }
+  try {
+    const h = await startBridge({ config: cfg, singleInstance: true, lockPath })
+    h.stop()
+    assert.equal(existsSync(lockPath), false)
+    assert.doesNotThrow(() => process.emit('exit', 0))
+  } finally { rmSync(dir, { recursive: true, force: true }) }
+})
+
+test('startBridge：没有 serve 目标时给 no-serve-target 且不留锁', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'sb3-'))
+  const lockPath = join(dir, 'bridge.lock')
+  const cfg = { stateDir: dir, serve: {}, channels: {}, progress: { enabled: false } }
+  try {
+    const h = await startBridge({ config: cfg, singleInstance: true, lockPath })
+    assert.equal(h.ok, false)
+    assert.equal(h.reason, 'no-serve-target')
+    assert.equal(existsSync(lockPath), false, '失败路径不该留锁')
+  } finally { rmSync(dir, { recursive: true, force: true }) }
+})
+
+test('startBridge：illink.stateDir 缺省时落到顶层 stateDir（不崩、不漂移）', async () => {
+  // 修因：此前传 undefined 给 createIlinkStore → path.resolve(undefined) 抛
+  // ERR_INVALID_ARG_TYPE；而登录 CLI 用的是另一个缺省（~/.dsh/tianshu-ilink），
+  // 配置漏写时两侧会指向不同目录。
+  const dir = mkdtempSync(join(tmpdir(), 'sb4-'))
+  const lockPath = join(dir, 'bridge.lock')
+  const cfg = {
+    stateDir: dir,
+    serve: { baseUrl: 'http://127.0.0.1:1', token: 't', cwd: dir, model: 'm' },
+    channels: { ilink: { enabled: false } }, // 注意：没有 stateDir
+    progress: { enabled: false },
+  }
+  try {
+    const h = await startBridge({ config: cfg, singleInstance: true, lockPath })
+    assert.equal(h.ok, true, '不该因缺 stateDir 而崩')
+    // 关键断言：凭据目录应落在**顶层 stateDir**，而不是 ~/.dsh/tianshu-ilink。
+    // 否则配置漏写 channels.ilink.stateDir 时，登录 CLI 与运行时各指一处。
+    assert.equal(h.ilinkCreds.dir, dir, `凭据目录应=${dir}，实际=${h.ilinkCreds.dir}`)
+    h.stop()
+  } finally { rmSync(dir, { recursive: true, force: true }) }
 })
 
 /* ------------------------------ 配置路径 ------------------------------ */

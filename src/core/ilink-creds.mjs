@@ -30,9 +30,16 @@ function saveJson(file, data) {
   fs.renameSync(tmp, file)
 }
 
-/** 以 stateDir 为根创建状态存储。 */
+/** 以 stateDir 为根创建状态存储。stateDir 省略时走 resolveStateDir 的缺省
+ *  （$DSH_HOME/tianshu-ilink 或 ~/.dsh/tianshu-ilink）——与登录 CLI 一致。
+ *
+ *  修因：此前这里直接 `path.resolve(stateDir)`，传 undefined 会抛
+ *  ERR_INVALID_ARG_TYPE；而 docs/wechat-ilink.md 承诺「缺省落 ~/.dsh/tianshu-ilink
+ *  （由 ilink-creds.mjs 解析）」——承诺没落到实现上。更糟的是登录 CLI 用的正是
+ *  resolveStateDir（写进 ~/.dsh/…），配置里漏了 channels.ilink.stateDir 时
+ *  两侧会指向不同目录（登录写 A、运行时读 B，且运行时先崩）。 */
 export function createStore(stateDir) {
-  const dir = path.resolve(stateDir)
+  const dir = resolveStateDir(stateDir)
   const credFile = path.join(dir, 'credentials.json')
   const bufFile = path.join(dir, 'updates-buf.json')
   return {
