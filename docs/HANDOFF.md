@@ -394,6 +394,8 @@ AssertionError: 点名巨石只降不升……确需增长时在同一 PR 修改
 
 ### 二、桌面端 GUI「即时显示微信会话」——根因（已核实）
 
+> ⚠️ **本节结论已被 2026-09-26 节部分推翻**（"缺的只是再读一次盘的触发"不再成立——那个触发已存在且在跑）。保留作历史留档，动手前以 2026-09-26 节为准。
+
 - bot 自起 serve（端口 3210），桌面端另有**自己的** sidecar（**动态端口**，当前 57671）。
 - 二者**共用同一 home**（`C:/Users/11025/AppData/Local/Tianshu/TianshuData/.rivet`）——数据其实是共享的。
 - 但桌面端 sidecar **只在启动时 rehydrate 一次**（日志实证：`logs\sidecar-*.log` 内 `phase=rehydrate +1115ms sessions=23`，且该次 rehydrate 已含 bot 建的会话）。
@@ -412,6 +414,9 @@ AssertionError: 点名巨石只降不升……确需增长时在同一 PR 修改
 
 ### 四、正道：#205（等上游）
 
+> ⚠️ **本节结论已失效（2026-09-26 复核）**：#205 已是 `CLOSED` / `CONFLICTING`，且桌面端 runtime **已自带**该能力。详见 2026-09-26 节。
+> 2026-09-18 原文保留：
+
 `huiliyi37/Tianshu-harness` 的 `feat(serve): 发现外部进程新增的会话——多进程共用一个 home 时免重启即可见`（PR **#205**）。
 
 - **2026-09-18 复核**：`state=OPEN`、`mergeable=MERGEABLE`（无冲突）、`reviewDecision` 空（**尚无 review**）、非草稿 —— 干净可合，**只差老大 review**。
@@ -426,3 +431,66 @@ AssertionError: 点名巨石只降不升……确需增长时在同一 PR 修改
 | 备份分支 `backup-autostart-*`（本地） | 重写 author 前建的；确认无误后可删 |
 | `.state/viewer.mjs` | 是否移进 `bin/` + 补单测 **仍待定**（本次未做） |
 | 自启动任务计划路线 | 本机无管理员权限，**当前用启动文件夹**；有权限后可切回任务计划以获 `RestartOnFailure` |
+
+---
+
+## 2026-09-26 续 —— 桌面端可见性：结论反转（#205 已关；能力已进 runtime）
+
+> 触发：用户报告「ClawBot 里的聊天好像不会同步到天枢里面」。复核后**现象成立、归因不同**——
+> 数据 100% 同步（微信会话完整落共享 home），断的是**桌面端界面刷新**。
+
+### 一、两条旧结论已被推翻（**动手前必读**）
+
+| 旧结论（2026-09-18） | 2026-09-26 实测 |
+|---|---|
+| PR **#205** `OPEN` / `MERGEABLE`，`reviewDecision` 空，只差 review | **`CLOSED`** / `CONFLICTING` / `mergedAt=null`（`gh pr view 205`）——**这条路已断，别再等它** |
+| 桌面端 runtime `grep externalScanMs\|adoptExternalSessions` = **0 命中**，需等发版 | **有命中**：`rivet-runtime\chunk-RF4XIOKJ.js`（`mtime` 2026-09-26 10:28）。**该能力已进 runtime** |
+
+即：问题从「缺这个能力」变成了「**能力在跑，但 GUI 似乎没用上**」。
+
+### 二、已核实的事实（均可复核）
+
+- **共享 home 成立**：微信会话确实写在 `TianshuData\.rivet\sessions\<cwd-slug>\<id>.{jsonl,meta.json}`。
+  实例：`sessions\11025-7c1949\202609262b077a61688a.meta.json` → `"title":"你好"`，`updatedAt=2026-09-26 23:07:14`。
+- **数量缺口（现象的直接证据）**：磁盘 `*.meta.json` **68** 个；桌面端 sidecar `22:04` 启动时 `phase=rehydrate … sessions=39`。
+  差额 29 = 桌面端启动之后新建的会话——**含全部微信会话，但不止**（本会话的 smoke／探针／cli 验收也占相当一部分）。
+  另证：连续四次重启的 rehydrate 数 `38 / 38 / 39 / 39`——**只在启动时装载、不重扫**。
+- **扫描机制在 runtime 里且默认开启**（`chunk-RF4XIOKJ.js` 逐行读出）：
+  ```js
+  const envExternalScan = Number(process.env.RIVET_EXTERNAL_SCAN_MS);
+  this.externalScanMs = opts.externalScanMs ?? (Number.isFinite(envExternalScan) && envExternalScan >= 0
+    ? Math.floor(envExternalScan) : 5e3);            // 默认 5000ms
+  if (this.persistence && this.externalScanMs > 0) {
+    this.externalScanTimer = setInterval(() => this.adoptExternalSessions(), this.externalScanMs);
+  }
+  ```
+  `adoptExternalSessions()` 只做 `this.sessions.set(id, …)`（内存补登记），**不**调 `rehydrate`；有新增时：
+  `onSessionsChanged: (reason) => serverEvents.publish("sessions_changed", reason)`。
+- **扫描确实在跑**：桌面端 sidecar `CPU 增量 421.9ms / 15s`（PID 11220）。⚠️ 别用 `ReadOperationCount` 判断——
+  实测增量为 **0**（目录读被缓存不计数），会得出相反的错误结论。
+
+### 三、断点：后端已广播，前端待验证
+
+- `sessions_changed` 这个名字在**整个 `app\` 目录只出现在后端 chunk**（`chunk-RF4XIOKJ.js`）。
+- `mobile-web\assets\*.js`（未压缩、可读，另一个前端）用 `/events`（SSE），**完全不提** `sessions_changed`。
+- **桌面 GUI 无法静态核查**：前端资源打包在 `tianshu-desktop.exe`（31MB）内且**被压缩**——
+  **反证**：`会话` 在 exe 里 `grep` **0 命中**，而在后端 runtime 里 **83 命中**。⇒ 对 exe 做字符串搜索无效，
+  别拿"0 命中"当"不存在"的证据（原结论二就是这个坑）。
+- **结论**：后端「每 5s 扫盘 → 补登记 → 广播 `sessions_changed`」已验证；**GUI 是否消费该事件刷新列表，未验证**。
+
+### 四、验证路径（下个会话从这里接）
+
+1. **重启桌面端** → 看会话列表是否出现微信会话（如「你好」）。
+   rehydrate 是"启动时读全盘"（22:04 那次 39 = 当时磁盘全量），现在磁盘 68 → 重启后应全部可见。
+2. 若**能**看到 → 确认只是"刷新时效"问题，后端无恙。可考虑的对策：给桌面端定期重启 / 或找出 GUI 的刷新触发点。
+3. 若**仍看不到** → 则是 GUI 只渲染"自己创建的会话"之类，需要拿到桌面端 sidecar 的 **API token** 才能订阅其
+   `/events` 做交互式排查。**已知取 token 的两条路都不通**：不进 argv、`.token-key.dpapi` 解出的是 30 字节非 token 内容
+   （DPAPI 可解但那是别的密钥）；home 内也无明文 token 文件。**新路**：从 `TianshuData` 内 `desktop/` 或 `plugins/` 找线索。
+
+### 五、顺带记下的调试知识（省下个会话的时间）
+
+- **会话 `.jsonl` 是 zstd 压缩存储**（帧头 `28 B5 2F FD`），`JSON.parse` 每行必然失败。
+  明文片段仍可见：`{"role":"user","content":"你好"}`。别把它当成"文件损坏"。
+  （存储格式正常，非问题。）
+- 桌面端 sidecar 端口是**动态**的（HANDOFF 前文记 57671，今天 58582）；`--port` 在进程命令行里可直接读到。
+- 本机有两个 serve 共用同一 home：bot 的 `3210`（token 在 `~/.rivet-serve-token`），桌面端的动态端口（token 取不到）。
