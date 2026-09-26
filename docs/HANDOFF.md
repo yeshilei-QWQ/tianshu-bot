@@ -437,7 +437,8 @@ AssertionError: 点名巨石只降不升……确需增长时在同一 PR 修改
 ## 2026-09-26 续 —— 桌面端可见性：结论反转（#205 已关；能力已进 runtime）
 
 > 触发：用户报告「ClawBot 里的聊天好像不会同步到天枢里面」。复核后**现象成立、归因不同**——
-> 数据 100% 同步（微信会话完整落共享 home），断的是**桌面端界面刷新**。
+> 数据 100% 同步（微信会话完整落共享 home），断的是**桌面端对会话内容的呈现**
+> （用户实测澄清：会话在列表里**可见**，但**内容为空**）。
 
 ### 一、两条旧结论已被推翻（**动手前必读**）
 
@@ -452,9 +453,9 @@ AssertionError: 点名巨石只降不升……确需增长时在同一 PR 修改
 
 - **共享 home 成立**：微信会话确实写在 `TianshuData\.rivet\sessions\<cwd-slug>\<id>.{jsonl,meta.json}`。
   实例：`sessions\11025-7c1949\202609262b077a61688a.meta.json` → `"title":"你好"`，`updatedAt=2026-09-26 23:07:14`。
-- **数量缺口（现象的直接证据）**：磁盘 `*.meta.json` **68** 个；桌面端 sidecar `22:04` 启动时 `phase=rehydrate … sessions=39`。
+- **启动时装载、运行时不重扫（背景数据）**：磁盘 `*.meta.json` **68** 个；桌面端 sidecar `22:04` 启动时 `phase=rehydrate … sessions=39`。
   差额 29 = 桌面端启动之后新建的会话——**含全部微信会话，但不止**（本会话的 smoke／探针／cli 验收也占相当一部分）。
-  另证：连续四次重启的 rehydrate 数 `38 / 38 / 39 / 39`——**只在启动时装载、不重扫**。
+  另证：连续四次重启的 rehydrate 数 `38 / 38 / 39 / 39`——**只在启动时装载**。
 - **扫描机制在 runtime 里且默认开启**（`chunk-RF4XIOKJ.js` 逐行读出）：
   ```js
   const envExternalScan = Number(process.env.RIVET_EXTERNAL_SCAN_MS);
@@ -469,23 +470,45 @@ AssertionError: 点名巨石只降不升……确需增长时在同一 PR 修改
 - **扫描确实在跑**：桌面端 sidecar `CPU 增量 421.9ms / 15s`（PID 11220）。⚠️ 别用 `ReadOperationCount` 判断——
   实测增量为 **0**（目录读被缓存不计数），会得出相反的错误结论。
 
-### 三、断点：后端已广播，前端待验证
+### 三、根因：adopt 只补 record，对话内容留空
 
-- `sessions_changed` 这个名字在**整个 `app\` 目录只出现在后端 chunk**（`chunk-RF4XIOKJ.js`）。
-- `mobile-web\assets\*.js`（未压缩、可读，另一个前端）用 `/events`（SSE），**完全不提** `sessions_changed`。
-- **桌面 GUI 无法静态核查**：前端资源打包在 `tianshu-desktop.exe`（31MB）内且**被压缩**——
-  **反证**：`会话` 在 exe 里 `grep` **0 命中**，而在后端 runtime 里 **83 命中**。⇒ 对 exe 做字符串搜索无效，
-  别拿"0 命中"当"不存在"的证据（原结论二就是这个坑）。
-- **结论**：后端「每 5s 扫盘 → 补登记 → 广播 `sessions_changed`」已验证；**GUI 是否消费该事件刷新列表，未验证**。
+> ⚠️ **现象以本节为准**。本文件本节曾按"会话不出现"写推断，**有误**——用户实测澄清：
+> **会话出现在桌面端列表，但打开后对话内容为空**。
 
-### 四、验证路径（下个会话从这里接）
+源码给出了直接解释——`adoptExternalSessions()` 补入的 session 对象里，事件流是**空的**：
 
-1. **重启桌面端** → 看会话列表是否出现微信会话（如「你好」）。
-   rehydrate 是"启动时读全盘"（22:04 那次 39 = 当时磁盘全量），现在磁盘 68 → 重启后应全部可见。
-2. 若**能**看到 → 确认只是"刷新时效"问题，后端无恙。可考虑的对策：给桌面端定期重启 / 或找出 GUI 的刷新触发点。
-3. 若**仍看不到** → 则是 GUI 只渲染"自己创建的会话"之类，需要拿到桌面端 sidecar 的 **API token** 才能订阅其
-   `/events` 做交互式排查。**已知取 token 的两条路都不通**：不进 argv、`.token-key.dpapi` 解出的是 30 字节非 token 内容
-   （DPAPI 可解但那是别的密钥）；home 内也无明文 token 文件。**新路**：从 `TianshuData` 内 `desktop/` 或 `plugins/` 找线索。
+```js
+this.sessions.set(id, {
+  record: { ...rec, lastSeq: rec.lastSeq, pendingApprovals: 0 },
+  agent: null,
+  events: [],              // ← 对话内容留空
+  eventsLoaded: false,     // ← 标记为「未加载」
+  ...
+});
+```
+
+即 adopt **只登记会话元数据（record），不载入对话内容（events）**。会话因此在列表里可见、
+内容为空——与用户观察一致。
+
+**adopt 本身确实在工作**（实测，非推断）：另一 serve 实例启动时 `phase=rehydrate sessions=43`，
+之后 `/sessions` 增至 **48**——运行时扫盘补登记生效。
+
+**仍未知**：GUI 打开该会话时是否触发 `loadEvents()`（懒加载回放历史）。若触发本应看到内容，
+故推测**前端仅消费本 sidecar 实时 SSE 的事件流**，而 adopt 的会话没有实时事件流过 → 空。
+
+其余证据保持有效：`sessions_changed` 只出现在后端 chunk；`mobile-web` 前端用 `/events` 但不提该事件名；
+**GUI 前端无法静态核查**——压缩在 `tianshu-desktop.exe`（31MB）内，**反证**：`会话` 在 exe `grep` **0 命中**、
+在 runtime js **83 命中**。⇒ 对 exe 做字符串搜索无效，别拿"0 命中"当"不存在"的证据。
+
+### 四、后续
+
+- **已提 upstream issue：[#274](https://github.com/huiliyi37/Tianshu-harness/issues/274)**
+  `[bug] 共用同一 rivet home 时，外部进程创建的会话在桌面端可见但对话内容为空`
+  （2026-09-26 创建，OPEN；已附完整排查 + 源码线索，措辞未暴露本仓名）
+- 上游定位后若需本地兜底，可选：给桌面端定期重启（**代价：打断在跑任务**）／另做独立小界面。
+  **用户未拍板前不动手。**
+- **取桌面端 sidecar API token 的两条已知路都不通**（不进 argv；`.token-key.dpapi` 解出的是
+  30 字节非 token 内容——那是**凭据加密密钥**，不是 API token），故无法交互式订阅其 `/events`。
 
 ### 五、顺带记下的调试知识（省下个会话的时间）
 
