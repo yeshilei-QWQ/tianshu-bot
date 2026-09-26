@@ -22,6 +22,12 @@ import { IlinkChannel } from './channels/ilink.mjs'
 import { resolveApprovalMode } from './approvals.mjs'
 import { handleApprovalEvent } from './approval-flow.mjs'
 import { createStore as createIlinkStore } from './core/ilink-creds.mjs'
+import {
+  createProgressTracker,
+  shouldAbandonTurn,
+  DEFAULT_START_AFTER_MS,
+  DEFAULT_MIN_INTERVAL_MS,
+} from './progress.mjs'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 const ROOT = join(__dirname, '..')
@@ -63,11 +69,12 @@ async function main() {
   const approvalMode = resolveApprovalMode(policy)
 
   /** 同步等一轮回复：拉全量事件、去重，文本先累积，终态时整段（按需切分）回给通道。 */
-  async function runTurn(sessionId, chatId, sendText, since, { policy, ask } = {}) {
+  async function runTurn(sessionId, chatId, sendText, since, { policy, ask, onProgress } = {}) {
     const seen = new Set(since ? since.map((e) => e.seq ?? e.ts ?? JSON.stringify(e)) : [])
     const deadline = Date.now() + TURN_TIMEOUT_MS
     let lastEmittedAt = Date.now()
     let buffer = '' // 累积本轮的 text_delta，避免逐片发消息触发 IM 限流
+    const pendingTools = new Set() // 已 tool_use、尚未 tool_result 的工具调用
 
     async function flush() {
       const full = buffer
@@ -83,21 +90,36 @@ async function main() {
       const events = await client.events(sessionId)
       const fresh = events.filter((e) => !seen.has(e.seq ?? e.ts ?? JSON.stringify(e)))
       for (const e of fresh) seen.add(e.seq ?? e.ts ?? JSON.stringify(e))
+      // 收到任何事件都说明流还活着（不只是 text_delta）——工具调用本身就是活动信号。
+      if (fresh.length > 0) lastEmittedAt = Date.now()
       for (const e of fresh) {
+        // 工具配对：tool_use 记入、tool_result 销账。有未销账的工具时即使长时间无事件
+        // 也不能判静默——那是工具正在跑（长命令期间 serve 本就不发事件）。
+        if (e.type === 'tool_use' && e.data?.id) pendingTools.add(e.data.id)
+        if (e.type === 'tool_result' && e.data?.id) pendingTools.delete(e.data.id)
+
         if (e.type === 'approval_required' && e.data?.requestId) {
           await handleApprovalEvent({ event: e, chatId, policy, client, sessionId, sendText, ask })
-          lastEmittedAt = Date.now()
           continue
         }
         if (e.type === 'text_delta' && typeof e.data?.text === 'string') {
           buffer += e.data.text
-          lastEmittedAt = Date.now()
+        }
+        // 长任务进度：tracker 自己决定该不该发（短任务沉默 / 节流 / 无新信息），
+        // 这里只管把到点的那条发出去。
+        if (onProgress) {
+          const note = onProgress(e)
+          if (note) await sendText(chatId, note)
         }
       }
       const terminal = fresh.find((e) => e.type === 'turn_complete' || e.type === 'error' || e.type === 'aborted')
       if (terminal) { await flush(); return { terminal: terminal.type, lastEmittedAt } }
-      // 流已停但还没终态：再等一会；完全静默超时则返回
-      if (Date.now() - lastEmittedAt > 20_000 && fresh.length === 0) {
+      // 流已停但还没终态：再等一会；完全静默（且无在跑的工具）才返回
+      if (shouldAbandonTurn({
+        idleMs: Date.now() - lastEmittedAt,
+        freshCount: fresh.length,
+        pendingToolCount: pendingTools.size,
+      })) {
         await flush()
         return { terminal: 'silent-timeout', lastEmittedAt }
       }
@@ -108,6 +130,9 @@ async function main() {
   }
 
   const wsConfig = resolveWorkspaceConfig(config.workspaces)
+  // 长任务进度上报（默认开）。是否该发由 tracker 按 elapsed/节流/变化自行判断。
+  const progressCfg = config.progress ?? {}
+  const progressEnabled = progressCfg.enabled !== false
   const handleCommand = createCommandHandler({
     client,
     store,
@@ -141,9 +166,17 @@ async function main() {
         // （表现为回复超长、被切多条、触发 iLink 限流，且用户收到重复的历史内容）。
         const before = await client.events(sessionId)
         await client.prompt(sessionId, text)
+        // 进度跟踪器按轮新建：计时从这一轮开始，不跨轮累积。
+        const tracker = progressEnabled
+          ? createProgressTracker({
+              startAfterMs: progressCfg.startAfterMs ?? DEFAULT_START_AFTER_MS,
+              minIntervalMs: progressCfg.minIntervalMs ?? DEFAULT_MIN_INTERVAL_MS,
+            })
+          : null
         const { terminal } = await runTurn(sessionId, chatId, (c, t) => ch.sendText(c, t), before, {
           policy,
           ask: (c, q) => ch.askQuestion(c, q),
+          onProgress: tracker ? (e) => tracker.observe(e) : null,
         })
         // 仅在有异常终态时补一句提示；turn_complete 不发（此前无条件 sendText('')，
         // 空消息被 iLink 判为 invalid arguments 并触发无谓重试）。

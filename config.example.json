@@ -7,6 +7,11 @@
     "approvalMode": "dangerously-skip-permissions"
   },
   "approvals": { "policy": "skip" },
+  "progress": {
+    "enabled": true,
+    "startAfterMs": 20000,
+    "minIntervalMs": 25000
+  },
   "workspaces": {
     "list": [],
     "allowedRoots": []
