@@ -2,6 +2,8 @@
 // 全部依赖注入，不触网、不落盘。
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { join, dirname } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import {
   createCommandHandler, isCommand, renderSessionList, resolveSessionRef, HELP_TEXT,
 } from '../src/commands.mjs'
@@ -78,7 +80,9 @@ test('/ws 无参数显示当前工作区', async () => {
 
 test('/ws <路径> 切换工作区', async () => {
   const { handler, store } = mk()
-  const { out } = await run(handler, 'u1', '/ws C:/Users/11025/tianshu-bot')
+  // 用本仓根当目标路径：原用例硬编码 C:/Users/11025/tianshu-bot，换机器/换盘符就必错。
+  const repoRoot = join(dirname(fileURLToPath(import.meta.url)), '..')
+  const { out } = await run(handler, 'u1', `/ws ${repoRoot}`)
   assert.match(out, /✓/)
   assert.match(store.getCwd('u1'), /tianshu-bot$/)
 })
