@@ -26,5 +26,5 @@
     "permissions": { "fs": true, "net": true, "shell": false },
     "minCoreVersion": ">=3.21.0"
   },
-  "license": "UNLICENSED"
+  "license": "Apache-2.0"
 }

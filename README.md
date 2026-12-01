@@ -238,3 +238,8 @@ powershell -ExecutionPolicy Bypass -File scripts/uninstall-autostart.ps1
 - **`rivet serve` 默认端口 3100**，桌面应用的 sidecar 常占用它；换端口即可（别去 kill 它）。
 - `browser_debug` 在部分环境会 `Target page closed`（本机就是），控制台的**交互**部分只能靠单测 + 手点验证。
 - `acp`（OpenClaw-ACP）通道为骨架占位（WIP），当前微信主路是 iLink。
+
+## 许可
+
+[Apache License 2.0](LICENSE)。TPI 1.0 插件包由 `tianshu.plugin.json` 与 `scripts/build-release.mjs` 生成，
+发布前用 `scripts/check-contents.mjs`、`scripts/check-release-meta.mjs`、`scripts/check-zip.ps1` 校验。
