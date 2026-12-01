@@ -7,3 +7,6 @@ config.local.json
 
 # rivet 运行时产物（knowledge/meridian/skills），不是源码
 .rivet/
+
+# 本地打包产物：ZIP 走 GitHub Release 分发，不进源码
+dist/
