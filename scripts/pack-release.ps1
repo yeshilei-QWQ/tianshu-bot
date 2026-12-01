@@ -6,13 +6,22 @@
 #
 # 用法：powershell -ExecutionPolicy Bypass -File scripts/pack-release.ps1 [-Version 1.0.0]
 
-param([string]$Version = '1.0.0')
+param([string]$Version = '1.0.0', [string]$Source = '')
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
+
+# 优先打 build-release.mjs 生成的发行目录（只含依赖闭包）；
+# 没有发行目录时才回退到整仓，供本地试验用。
+if (-not $Source) {
+    $releaseDir = Join-Path $root 'dist\release'
+    if (Test-Path (Join-Path $releaseDir 'tianshu.plugin.json')) { $Source = $releaseDir }
+    else { $Source = $root }
+}
+
 $tmp = Join-Path $env:TEMP ('tpi-pack-' + [guid]::NewGuid().ToString('N'))
 
-robocopy $root $tmp /E /XD .git node_modules dist /NFL /NDL /NJH /NJS | Out-Null
+robocopy $Source $tmp /E /XD .git node_modules dist /NFL /NDL /NJH /NJS | Out-Null
 
 $distDir = Join-Path $root 'dist'
 New-Item -ItemType Directory -Force -Path $distDir | Out-Null
