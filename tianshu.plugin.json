@@ -1,0 +1,30 @@
+{
+  "$tpi": "1.0",
+  "kind": "tianshu.plugin",
+  "id": "tianshu-wechat-bridge",
+  "displayName": "天枢微信桥",
+  "version": "1.0.0",
+  "description": "把微信（腾讯 iLink/ClawBot）接进天枢：随宿主启动后台收消息并在能直连 serve 时自动转发，或在 GUI 会话里用工具取消息、发消息、查状态。",
+  "runtime": "agent",
+  "entry": "plugin/tpi/index.mjs",
+  "capabilities": ["tools", "log"],
+  "contributes": {
+    "tools": [
+      {
+        "name": "wechat_status",
+        "description": "查看微信桥状态：运行模式（完整桥/工具模式）、是否已扫码绑定、缓冲消息数、最近收发时间。排查「微信没反应」时先调它。"
+      },
+      {
+        "name": "wechat_inbox",
+        "description": "取走缓冲中的微信入站消息（取走即清空），返回每条的发信人与正文；回复用 wechat_send。"
+      },
+      {
+        "name": "wechat_send",
+        "description": "主动发一条微信消息。to 省略时发给最近一条入站消息的发信人。发送有 ≥2 秒最小间隔（iLink 限流）。"
+      }
+    ],
+    "lifecycle": []
+  },
+  "permissions": { "fs": true, "net": true },
+  "engines": { "tianshu": ">=4.0.2 <5.0.0" }
+}

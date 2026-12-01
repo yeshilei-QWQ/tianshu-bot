@@ -1,0 +1,392 @@
+// plugin/tpi/index.mjs — tianshu-bot 的 TPI 1.0 插件入口
+//
+// 与同仓 plugin/index.js 的关系：
+//   plugin/index.js   —— 天枢 3.x 的私有 harness ABI（`export const tools`）
+//   本文件             —— 天枢 4.0 的公开 TPI 1.0 ABI（`defineTianshuPlugin`）
+// 两者宿主不同、可以并存；接线逻辑都指向 src/bridge.mjs 与 src/plugin-runtime.mjs，
+// 不复制任何一条业务逻辑（bridge.mjs 抽出来的理由就是防漂移）。
+//
+// 为什么是 TPI 1.0 而不是 2.0：
+//   2.0 跑在隔离子进程里——不能连本机端口（桥必须连 127.0.0.1 的 rivet serve）、
+//   只能读自己的安装目录（读不到已有的 .state 凭据）、本地目录的 2.0 插件不加载
+//   （没有本地安装测试闭环）。1.0 在宿主进程内运行，这三件事都成立。
+//
+// 必须遵守的 TPI 形状（与旧 ABI 的差异，改代码时别写回旧写法）：
+//   - 工具字段是 `inputSchema`（camelCase），不是 `input_schema`
+//   - `requiresApproval` / `concurrencySafe` 是**布尔**，不是函数
+//   - `execute({ args, cwd, sessionId, signal })` 收对象，不是裸参数
+//   - 工具名须与 tianshu.plugin.json 的 contributes.tools 一一对应
+//
+// 纪律：activate() 绝不抛错、绝不阻塞。宿主在 activate 里等超过 15 秒会终止插件，
+// 且抛错会让整个会话拒绝接入——启动一律 fire-and-forget，失败落到状态里由
+// wechat_status 呈现。
+
+import { join } from 'node:path'
+import { homedir } from 'node:os'
+import { defineTianshuPlugin } from './tpi.mjs'
+import {
+  startBridge,
+  loadConfig,
+  DEFAULT_CONFIG_FILE,
+  absFromRoot,
+  acquireLock,
+  releaseLock,
+  ROOT,
+} from '../../src/bridge.mjs'
+import { createStore as createIlinkStore } from '../../src/core/ilink-creds.mjs'
+import * as ilink from '../../src/core/ilink-client.mjs'
+import { maskId, createInboxBuffer, startInboxPoller } from '../../src/plugin-runtime.mjs'
+
+/** 必须与 tianshu.plugin.json 的 id 完全一致，否则宿主拒绝接入。 */
+export const PLUGIN_ID = 'tianshu-wechat-bridge'
+
+/** 备用配置路径：多实例 / 测试时用，避免被迫改仓库里的 config.local.json。 */
+export const CONFIG_ENV = 'TIANSHU_BOT_PLUGIN_CONFIG'
+
+const LOG_TAG = '[wechat-bridge]'
+const MAX_ERRORS = 20
+
+/** 进程级单例状态：桥是进程资源，不是会话资源。 */
+const inbox = createInboxBuffer()
+
+const state = {
+  started: false,
+  token: 0, // 启动世代：dispose 后仍在跑的 bootstrap 靠它对账，防止锁泄漏
+  mode: null, // 'bridge' | 'toolset' | 'unbound' | 'idle' | 'starting'
+  reason: '',
+  bridge: null,
+  creds: null,
+  lockPath: null,
+  abort: null,
+  host: null,
+  activations: 0,
+  lastInboundAt: 0,
+  lastOutboundAt: 0,
+  errors: [],
+}
+
+function note(message) {
+  try {
+    if (typeof state.host?.log?.debug === 'function') state.host.log.debug(message)
+    else console.log(`${LOG_TAG} ${message}`)
+  } catch {
+    /* 宿主 stdio 可能已关 */
+  }
+}
+
+function noteError(err) {
+  const message = err?.message ?? String(err)
+  state.errors.push({ at: Date.now(), message })
+  while (state.errors.length > MAX_ERRORS) state.errors.shift()
+  note(`错误：${message}`)
+}
+
+/**
+ * 没有 config.local.json 时的最小配置。
+ *
+ * 为什么必须有：插件的安装形态是整仓克隆/复制，而 config.local.json 在 .gitignore
+ * 里，装完必然是缺的。没有兜底就会"装了个什么都不做的插件"。这里 serve 目标留空，
+ * 交给 resolveServeTarget 从宿主进程的 `--port` + `RIVET_SERVER_TOKEN` 探测。
+ */
+export function defaultConfig() {
+  return {
+    stateDir: './.state',
+    serve: { cwd: homedir() }, // baseUrl/token 交给 resolveServeTarget 探测
+    approvals: { policy: 'skip' },
+    progress: { enabled: true },
+    channels: { ilink: { enabled: true, stateDir: './.state' } },
+    workspaces: {},
+  }
+}
+
+/** 解析配置路径：环境变量优先，其次仓库根的 config.local.json。 */
+export function resolveConfigPath(env = process.env) {
+  const custom = env?.[CONFIG_ENV]?.trim()
+  return custom || DEFAULT_CONFIG_FILE
+}
+
+/** iLink 凭据目录：与 bridge.mjs 同一规则（配置优先，缺省落顶层 stateDir）。 */
+export function resolveIlinkStateDir(config, stateDir) {
+  const cfg = config?.channels?.ilink?.stateDir
+  return cfg ? absFromRoot(cfg) : stateDir
+}
+
+async function bootstrap(token) {
+  state.mode = 'starting'
+  const configPath = resolveConfigPath()
+  // dispose 会 +1 token；此后的每一步都要对账，不能在 shutdown 之后继续写状态或占锁。
+  const alive = () => state.started && state.token === token
+
+  let config
+  try {
+    config = loadConfig(configPath)
+  } catch {
+    config = defaultConfig()
+    note(`未找到配置（${configPath}），改用内置默认：serve 目标按宿主进程探测`)
+  }
+
+  const stateDir = absFromRoot(config.stateDir ?? './.state')
+  const lockPath = join(stateDir, 'bridge.lock')
+
+  // 与独立进程形态共用同一把锁：iLink 游标是共享文件，多消费者会重复消费、
+  // 重复回消息。抢不到就静默让位——这是正常结果，不是错误。
+  if (!alive()) return
+  const got = acquireLock(lockPath)
+  if (!alive()) {
+    if (got.ok) releaseLock(lockPath)
+    return
+  }
+  if (!got.ok) {
+    state.mode = 'idle'
+    state.reason = got.error ? `lock-error: ${got.error}` : `locked-by-${got.holderPid}`
+    note(got.error
+      ? `未启动：锁文件写不了（${got.error}）`
+      : `未启动：已有消费者在跑（pid=${got.holderPid}）`)
+    return
+  }
+  state.lockPath = lockPath
+
+  try {
+    const creds = createIlinkStore(resolveIlinkStateDir(config, stateDir))
+    state.creds = creds
+
+    // 没绑定就先待命：此时起桥必然失败（IlinkChannel.start 要求 bot_token），
+    // 报错对用户毫无帮助，给出"去扫码"的指引才有用。
+    if (!creds.loadCredentials()?.bot_token) {
+      state.mode = 'unbound'
+      state.reason = 'not-bound'
+      note('未绑定微信：先在仓库目录跑 `node bin/ilink-login.mjs` 扫码绑定')
+      return
+    }
+
+    // 先试完整桥：连宿主自己的 serve → 会话是原生会话。
+    const handle = await startBridge({ config, singleInstance: false, lockPath })
+    if (!alive()) {
+      try { handle.stop?.() } catch { /* best-effort */ }
+      releaseLock(lockPath)
+      return
+    }
+    if (handle.ok) {
+      state.mode = 'bridge'
+      state.bridge = handle
+      state.reason = `serve=${handle.serveTarget.baseUrl} via ${handle.serveTarget.source}`
+      note(`已启动（完整桥）：${state.reason}`)
+      return
+    }
+
+    // 没有可用的 serve 目标 → 退化为工具模式。
+    state.reason = handle.reason
+    const controller = new AbortController()
+    state.abort = controller
+    void startInboxPoller({
+      creds,
+      buffer: inbox,
+      client: ilink,
+      signal: controller.signal,
+      onError: noteError,
+      onInbound: () => { state.lastInboundAt = Date.now() },
+    }).catch((err) => {
+      if (!controller.signal.aborted) noteError(err)
+    })
+    state.mode = 'toolset'
+    note(`已启动（工具模式）：${state.reason}——消息由 agent 经 wechat_inbox 取`)
+  } catch (err) {
+    releaseLock(lockPath)
+    state.lockPath = null
+    state.mode = 'idle'
+    state.reason = `error: ${err?.message ?? err}`
+    noteError(err)
+  }
+}
+
+/** 幂等启动：多会话各自 activate 时只跑一次。 */
+function ensureStarted() {
+  if (state.started) return
+  state.started = true
+  const token = ++state.token
+  void bootstrap(token).catch((err) => {
+    state.mode = 'idle'
+    state.reason = `error: ${err?.message ?? err}`
+    noteError(err)
+  })
+}
+
+function shutdown() {
+  // 先让在跑的 bootstrap 失效，再收拾它可能已经占下的资源。
+  state.token += 1
+  try { state.abort?.abort() } catch { /* best-effort */ }
+  state.abort = null
+  try { state.bridge?.stop?.() } catch { /* best-effort */ }
+  state.bridge = null
+  if (state.lockPath) {
+    try { releaseLock(state.lockPath) } catch { /* best-effort */ }
+    state.lockPath = null
+  }
+  state.started = false
+  state.mode = null
+  state.reason = ''
+}
+
+/* ------------------------------ 工具实现 ------------------------------ */
+
+function boundCredentials() {
+  try {
+    return state.creds?.loadCredentials() ?? null
+  } catch {
+    return null
+  }
+}
+
+function lastInboundFrom() {
+  const pending = inbox.peek()
+  for (let i = pending.length - 1; i >= 0; i--) {
+    if (pending[i]?.from) return pending[i].from
+  }
+  return ''
+}
+
+/** 每次 activate 新建一份工具数组，避免跨会话共享可变对象。 */
+export function createTools() {
+  return [
+    {
+      name: 'wechat_status',
+      description:
+        '查看微信桥状态：运行模式（完整桥/工具模式）、是否已扫码绑定、缓冲中的消息数、最近收发时间。排查「微信没反应」时先调它。',
+      inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+      requiresApproval: false,
+      concurrencySafe: true,
+      async execute() {
+        const cred = boundCredentials()
+        const bound = Boolean(cred?.bot_token)
+        const lines = [
+          `模式：${state.mode ?? '启动中'}${state.reason ? `（${state.reason}）` : ''}`,
+          `绑定：${bound ? `已绑定 bot ${maskId(cred.ilink_bot_id)}` : '未绑定'}`,
+          `缓冲消息：${inbox.size} 条`,
+          `最近入站：${state.lastInboundAt ? new Date(state.lastInboundAt).toLocaleString() : '无'}`,
+          `最近出站：${state.lastOutboundAt ? new Date(state.lastOutboundAt).toLocaleString() : '无'}`,
+        ]
+        if (!bound) {
+          lines.push(`下一步：在 ${ROOT} 运行 \`node bin/ilink-login.mjs\` 完成微信扫码绑定，然后重启天枢。`)
+        }
+        if (state.mode === 'toolset') {
+          lines.push('提示：工具模式下消息不会自动转发，用 wechat_inbox 主动取。')
+        }
+        if (state.errors.length > 0) {
+          lines.push(`最近错误：${state.errors[state.errors.length - 1].message}`)
+        }
+        return { content: lines.join('\n') }
+      },
+    },
+
+    {
+      name: 'wechat_inbox',
+      description:
+        '取走缓冲中的微信入站消息（取走即清空）。返回每条的发信人（chatId）与正文。要回复用 wechat_send。',
+      inputSchema: {
+        type: 'object',
+        properties: { limit: { type: 'number', description: '最多取几条（默认全部）' } },
+        additionalProperties: false,
+      },
+      requiresApproval: false,
+      // 取走即清空 —— 有副作用，不能标成并发安全。
+      concurrencySafe: false,
+      async execute({ args } = {}) {
+        const taken = inbox.drain(args?.limit)
+        if (taken.length === 0) {
+          return {
+            content: state.mode === 'bridge'
+              ? '缓冲为空。（完整桥模式下消息会自动转发给 agent，不经过这里）'
+              : '缓冲为空。（微信侧还没有新消息）',
+          }
+        }
+        const body = taken
+          .map((m) => `[${new Date(m.at).toLocaleTimeString()}] ${m.from}\n${m.text}`)
+          .join('\n---\n')
+        return { content: `取到 ${taken.length} 条：\n\n${body}` }
+      },
+    },
+
+    {
+      name: 'wechat_send',
+      description:
+        '主动发一条微信消息。to 省略时发给最近一条入站消息的发信人。发送有 ≥2s 最小间隔（iLink 限流）。',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          text: { type: 'string', description: '要发送的正文' },
+          to: { type: 'string', description: '收信人 chatId（省略则用最近入站消息的发信人）' },
+        },
+        required: ['text'],
+        additionalProperties: false,
+      },
+      // 对外发消息是可见副作用 → 要用户确认。
+      requiresApproval: true,
+      concurrencySafe: false,
+      timeoutMs: 60_000,
+      async execute({ args } = {}) {
+        const text = String(args?.text ?? '').trim()
+        if (!text) return { content: '未发送：text 为空。', isError: true }
+
+        const cred = boundCredentials()
+        if (!cred?.bot_token) {
+          return { content: '未发送：iLink 未登录——先在 tianshu-bot 完成扫码绑定。', isError: true }
+        }
+        const to = String(args?.to ?? '').trim() || lastInboundFrom()
+        if (!to) {
+          return { content: '未发送：没有收信人。请显式传 to（或先用 wechat_inbox 取一次消息）。', isError: true }
+        }
+
+        try {
+          const resp = await ilink.sendMessage({
+            baseUrl: cred.baseurl,
+            token: cred.bot_token,
+            to,
+            text,
+            botAgent: 'Tianshu Weixin Channel (tpi)',
+            onWarn: (m) => note(`发送告警：${m}`),
+          })
+          state.lastOutboundAt = Date.now()
+          // ret=0 只代表服务端**收下**——投递到手机需人目视确认（本项目硬约束）。
+          return {
+            content: `已发往 ${maskId(to)}（ret=${resp?.ret ?? 0}）。注意：ret=0 仅表示服务端收下，投递到手机需人工确认。`,
+          }
+        } catch (err) {
+          noteError(err)
+          return { content: `发送失败：${err?.message ?? err}`, isError: true }
+        }
+      },
+    },
+  ]
+}
+
+/* ------------------------------ TPI 入口 ------------------------------ */
+
+export default defineTianshuPlugin({
+  id: PLUGIN_ID,
+  activate(host) {
+    state.host = host
+    state.activations += 1
+    ensureStarted()
+
+    return {
+      tools: createTools(),
+      dispose() {
+        // 桥是进程级资源：只有最后一个会话退出时才真正停掉。
+        state.activations = Math.max(0, state.activations - 1)
+        if (state.activations === 0) shutdown()
+      },
+    }
+  },
+})
+
+/** 测试/调试用：内部状态快照（不改行为）。 */
+export function __state() {
+  return {
+    mode: state.mode,
+    reason: state.reason,
+    started: state.started,
+    activations: state.activations,
+    inbox: inbox.peek(),
+    errors: [...state.errors],
+  }
+}
