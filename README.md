@@ -41,6 +41,7 @@ sequenceDiagram
 | 想了解 | 看 |
 |---|---|
 | **把它接进天枢（原生通道方案）** | `docs/proposal-native-channel.md`——现状/卡点/建议改动面/可直接复用的模块 |
+| **发布为 XiaoSi 插件（TPI 1.0）** | `docs/publish.md`——打包、四项校验、提交字段、已知阻塞、验证边界 |
 | 交接与排障（含 5 个真实故障的根因与修法） | `docs/HANDOFF.md` |
 | iLink 协议笔记 + 扫码流程 | `docs/wechat-ilink.md` |
 | 面向接手维护者 | `docs/MAINTAINER.md` |
