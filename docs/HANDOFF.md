@@ -717,3 +717,70 @@ package.json             根 manifest（harness 要求清单在仓库根）
 结果模型不可用——因为 `secrets.json` 是**加密信封**，主密钥在 `.token-key.dpapi`（DPAPI
 保护，同用户可解但不会随 `secrets.json` 一起走）。补上该文件后 `pong` 正常。
 （该文件是**凭据主密钥**，不是 API token——别把它当 token 用。）
+
+---
+
+## 2026-12-02 —— 全链路复核 + 发行包 1.0.0 构建
+
+> 本会话**未改任何产品代码**（`git status` 干净），只做两件事：把链路从头验一遍、把发行包打出来。
+> 上一节（09-26 续之二）之后没有代码变更，所以「代码现状」仍以那节为准。
+
+### 一、链路复核（七层，逐层实测）
+
+| 层 | 检查方式 | 结果 |
+|---|---|---|
+| 配置自检 | `node src/smoke.mjs --dry` | 通过，`baseUrl=http://127.0.0.1:59971` |
+| serve 可达 | `curl http://127.0.0.1:59971/health` | `200` |
+| serve 协议链 | `node src/smoke.mjs` | `建会话 → prompt → text_delta: pong → turn_complete`，退出码 **0** |
+| 桥进程 | PID 60632 `src/main.mjs --config config.local.json`，持 `.state/bridge.lock` | 运行中 |
+| 通道→桥→serve→回复 | 临时实例（`singleInstance:false` + 临时 stateDir，只开 `cli` 通道）喂一条 stdin | 建会话 + 回 `pong`，4.9s；探针与临时 state 已清理 |
+| 微信绑定 | `~/.dsh/tianshu-ilink/credentials.json` | `ilink_bot_id=8d4f95fbeff6@im.bot`，`ilink_user_id=o9cq80z8…@im.wechat`（与 `.state/chat-sessions.jsonl` 映射一致） |
+| iLink 轮询 | `.state/updates-buf.json` 时间戳 | 持续刷新（08:43:46 → 08:44:22 → 08:45:35），长轮询活着 |
+| 微信真机往返 | 用户手机实发 + 目视确认 | **通**：该轮对话本身跑在 wechat 会话 `202612025635553077b7` 上，serve 事件流里可见用户消息与桥发出的回复 |
+
+**微信这一段的关键证据**（比"用户说收到了"更硬）：`.state/chat-sessions.jsonl` 只有两条映射
+（`cli` / `o9cq80z8…@im.wechat`），后者指向 `202612025635553077b7`；拉该会话 events，
+里面就是本轮的 `text_delta` + `turn_complete`。即**入站轮询 → 桥 → serve → 出站投递**整条链在真实流量上跑通。
+
+### 二、环境事实变更（**与上面「本机当前实例」表不同，以本节为准**）
+
+- 桥的 `config.local.json` 里 `serve.baseUrl` 现在是 **`http://127.0.0.1:59971`**，
+  监听者是 **桌面端自带运行时** `tianshu-runtime.exe`
+  （`D:\AIchat\Tianshu-3.13-sandbox\app\node-runtime\win-x64\tianshu-runtime.exe`），
+  **不是** 09-26 记的独立 `serve --port 3210`——本轮核查时**没有任何 node 进程在跑 serve**。
+- **⚠️ 风险（下个会话遇到"桥连不上/微信零响应"先看这里）**：
+  `resolveServeTarget`（`src/bridge.mjs:82-93`）只有三条取值路径——`override` / 宿主 `argv --port` + `RIVET_SERVER_TOKEN` / `config.serve`，
+  **没有自动发现**。而桌面端 sidecar 端口是**动态**的（历史见过 56930 / 54922 / 57671 / 58582 / 现在 59971）。
+  所以**桌面端重启换端口后，桥会静默连不上**，表现为消息零响应。处理顺序：
+  1. `netstat -ano | grep LISTEN` 找 `tianshu-runtime.exe` 当前端口（或 `Get-NetTCPConnection -LocalPort` 反查）；
+  2. 改 `config.local.json` 的 `serve.baseUrl`；
+  3. **重启桥**；
+  4. 若换了 bot 账号，还要删 `.state/updates-buf.json`（旧 bot 的游标）。
+- 想要端口稳定，可考虑给桥自己起一个固定端口的独立 serve（09-26 那套 `entry.js serve --port 3210`），
+  代价是失去「与桌面端同一进程 runtime」的凭据解密能力——参见 09-26 故障表 #1，别再踩回去。
+
+### 三、发行包（1.0.0，构建与校验均通过）
+
+```bash
+node scripts/build-release.mjs --publisher-id f71d01a5-ca29-4f7b-a556-b1b77b999b86 --version 1.0.0
+npm run check:release
+```
+
+- `publisher_id` 沿自上一次打包产物 `dist/release/xiaosi.release.json`（该目录已 gitignore，换机器会丢，
+  重建时从 https://xiaosiai.cn/api/v1/developer/profile 取，或从已提交的发布记录抄）。
+- 构建产物：`dist/release/`，**22 个文件**；`source_commit=0763e47`。
+- `npm run check:release` 全绿：摘要表哈希、清单字段、`permission_digest` 复算、元数据↔清单↔磁盘交叉核对
+  全部通过，末行 `全部通过 · D:\AIchat\tianshu-bot\dist\release`。
+- 版本仍为 **1.0.0**：本轮只有 `docs/` 变化，不进包、不改清单/权限/数据用途，按 `docs/publish.md`
+  的版本规则不构成升版条件。**若后续改包内容，必须升版本 + 换 `release_id`。**
+- **发布阻塞未变**（沿用 `docs/publish.md` 第四节）：发布者未核验、源码仓 private、CI 令牌 `scopes: []`、
+  宿主安装要求平台签名（`official/:pluginId/:version/:releaseId.zip`）。即：包能打、能自校验，**还不能装进宿主**。
+
+### 四、本次遗留
+
+| 项 | 状态 |
+|---|---|
+| 浏览器扫码登录（`bin/ilink-login-web.mjs`）本轮未走 | 本机已有凭据，未触发换绑 |
+| 审批卡片 / 会话绑定 / UI 呈现 | 仍未实测（同 `publish.md` 第六节） |
+| 探针在 serve 上留下的会话 `20261202c81d497e4768` | 留着了，要清可 `archiveSession`（可恢复） |
+| `wechat_send` 主动推送路径 | 本轮只验了「回复」路径，主动发起仍未测 |
