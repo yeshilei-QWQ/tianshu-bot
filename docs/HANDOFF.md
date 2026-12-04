@@ -784,3 +784,117 @@ npm run check:release
 | 审批卡片 / 会话绑定 / UI 呈现 | 仍未实测（同 `publish.md` 第六节） |
 | 探针在 serve 上留下的会话 `20261202c81d497e4768` | 留着了，要清可 `archiveSession`（可恢复） |
 | `wechat_send` 主动推送路径 | 本轮只验了「回复」路径，主动发起仍未测 |
+
+---
+
+## 2026-12-04 续 —— 外部 ISSUES 评审与八条修复
+
+### 一、本轮输入
+
+外部审查方给了 `ISSUES.md`（16.5 KB，P0/P1/P2/P3 四档，声称审查范围为「`src\`、`plugin\tpi\`、`tianshu.plugin.json`、`xiaosi.*.json` 全部 2621 行」）。
+
+**关键背景**：那份审查实际看的是 `dist/release`（发行包，22 个文件），不是仓库。多处以「文件不存在」下结论，根因在此。
+
+### 二、对报告的判断（逐条核实后的结论）
+
+| 报告条目 | 核实结果 |
+| --- | --- |
+| P0-1「六个被引用的文件不存在」 | **误判**。`src/main.mjs`、`bin/ilink-login.mjs`、`config.example.json`、`package.json`、`plugin/index.js`、`docs/wechat-ilink.md`、`test/commands.test.mjs` 在仓库里全部存在；它们只是不在发行包里（发行包按规范排除测试/脚本/配置模板）。**但真问题成立**：装完的用户拿不到扫码 CLI，绑定指引是死路 → 已按「环境布置进包」解决（见四） |
+| P3-1「零测试」 | **误判**。`test\` 目录存在，当时 231 项、现在 237 项 |
+| P0-2 / P0-3 / P0-4 | 成立，已修 |
+| P1-1 / P1-3 / P1-4 / P1-7 / P1-8 | 成立，已修 |
+| P1-2 / P1-5 / P1-6 / P1-9 | 成立，**未修** |
+| P2-1..P2-7 | 多数成立；P2-1 报告自身标「未验证」（`/events` 是否返回整卷取决于宿主），未修 |
+| P3-2..P3-5 | 部分成立，未修 |
+
+### 三、已修八条（均已提交）
+
+| 条目 | 落点 | 要点 |
+| --- | --- | --- |
+| P1-1 | `src\channels\ilink.mjs:87-92` | `_parseApproval` 去掉 `\b`（ASCII 词边界让中文审批词全判 reject） |
+| P1-8 | `src\core\workspaces.mjs:33-40` | `isInside` 在 win32 上大小写归一 |
+| P1-4 | `plugin\tpi\index.mjs` `wechat_send` | 复用 `chunkText(text, CHUNK_CHARS)` 逐片发送 |
+| P0-3 | `src\core\tianshu-client.mjs` | 每个请求带 `AbortSignal.timeout`（events 15s / prompt 30s） |
+| P0-2 | `src\bridge.mjs:305`、`buildRegistry`、cwd 分支；`plugin\tpi\index.mjs` `defaultConfig` | policy 默认 `skip`→`ask`；新增 `channels.ilink.allowedUsers`（空=全拒）；`serve.cwd` 不再默认 `homedir()`，缺失时回提示 |
+| P0-4 | `src\core\ilink-creds.mjs` `tightenAcl` | Windows 上 `mode:0o600` 是 no-op，改 `icacls /inheritance:r /grant:r %USERNAME%:F`；失败静默降级 |
+| P1-7 | `src\core\mask.mjs`（新增）+ `src\channels\ilink.mjs` 四处日志 | chatId 统一掩码；`plugin-runtime.mjs` 保留 `maskId` re-export 兼容旧调用方 |
+| P1-3 | `src\channels\ilink.mjs` 入站循环 | 图片/非文本消息回一条「暂不支持」，不再静默丢弃 |
+
+提交：`3712ecd`（P0-3/P1-1/P1-4/P1-8）→ `d807e6a`（环境布置）→ `1fadbdc`（清单版本）→ `20c2c11`（P0-2/P0-4）→ `dfb7b56`（P1-7/P1-3）。**六个提交尚未 push。**
+
+### 四、环境布置进包（ISSUES P0-1 的实际解法）
+
+发行包新增三件，共 26 个文件：
+
+- `bin\ilink-login.mjs`：扫码 CLI。依赖只有 `node:readline` + 包内 `src\core` 两个模块；**没有 `qrcode-generator` 时降级为打印链接**，仍可绑定
+- `config.example.json`：配置模板
+- `SETUP.md`：环境布置说明（前置条件、三项配置要点、扫码、起进程/装插件、自检、换绑要删游标）
+
+`scripts\build-release.mjs` 的 `setupFiles` 负责把它们纳入包与摘要表。
+
+### 五、⚠ 破坏性变更：升级后必须改 config，否则微信消息全被拒
+
+`allowedUsers` 缺省为空 = **拒绝一切**（fail-closed）。本机现有的 `config.local.json` 是旧格式：
+
+```
+approvals.policy = skip          ← 显式写了 skip，会覆盖新默认 ask
+ilink.allowedUsers = undefined   ← 新代码下等于「全拒」
+```
+
+**升级后不补这一项，微信发消息会被静默丢弃**（只打一行 `拒绝未授权发送者` 日志）。补法：
+
+```json
+"channels": { "ilink": { "enabled": true, "stateDir": "...", "allowedUsers": ["<你的 chatId>"] } }
+```
+
+`allowedUsers` 不支持通配。chatId 的完整值从 `.state\chat-sessions.jsonl` 取（字段 `chatId`，明文）：
+
+```bash
+node -e "const l=require('fs').readFileSync('.state/chat-sessions.jsonl','utf8').trim().split('\n');console.log(JSON.parse(l[l.length-1]).chatId)"
+```
+
+本机该文件当前 2 行，最后一条以 `o9cq80…` 开头（与桥日志里被掩码的入站 `from=o9cq80…` 对得上）。
+
+### 六、发行包与发布状态
+
+| 版本 | 状态 |
+| --- | --- |
+| **1.0.0** | 已于 2026-12-02 00:08 上传插件库，**待核验发布者身份**（14 天窗口）。平台那份 `source_commit=fa2fdfe`。**不要重新生成 1.0.0**，否则本地与平台记录字节不一致 |
+| **1.0.1** | 本地已生成 `dist\tianshu-wechat-bridge-1.0.1.zip`（26 文件，`source_commit=1fadbdc`），四项校验全绿，**未上传**。待发布者核验后再决定是否提交 |
+
+发布流程与阻塞点见 `docs/publish.md`；宿主安装要求平台签名（`official/:pluginId/:version/:releaseId.zip`），本地目录装不上是设计。
+
+### 七、剩余 16 条（按优先级）
+
+| 组 | 条目 | 说明 |
+| --- | --- | --- |
+| P1 | P1-2 | 通道启动失败应回落工具模式（`plugin\tpi\index.mjs` 的 catch 只置 `mode='idle'`） |
+| P1 | P1-5 | 失效会话自动重建（`bridge.mjs` 建会话处，识别「会话不存在」并清映射重建一次） |
+| P1 | P1-6 | 锁文件 pid 复用误判（`acquireLock` 只比 pid；建议加启动时刻或 mtime 判据） |
+| P1 | P1-9 | 审计日志 `audit.jsonl`（入站/审批决定/出站摘要） |
+| P2 | P2-1..P2-7 | 轮询退化、发送限流粒度、重试退避、首字延迟、会话表压缩、常量可配、409 退避 |
+| P3 | P3-1..P3-5 | 注释漂移、单例锁为何两处加锁的说明、`boundCredentials` 静默吞错、`engines` 补 Node 版本 |
+
+**P2-1 的处理建议**：报告自己也标了未验证。`bridge.mjs` 的注释有实测结论（`/events` 返回累积事件，必须用游标去重）。改增量拉取等于改与宿主的协议，风险高；建议只改去重键（`ts` → `ts:type`），不动拉取方式。
+
+### 八、下次接手的顺序
+
+1. **先补 `config.local.json` 的 `allowedUsers` 并决定 `policy`**——否则升级后微信不能用（见第五节）
+2. 决定 1.0.1 是否上传（发布者核验还没过，上传也会卡在待核验）
+3. 继续修 P1 剩余四条
+4. 修完跑 `node --test`（当前基准 **237 项全绿**）与四项发布校验，升 1.0.2
+
+### 九、验证边界
+
+已实测：
+
+- `node --test`：237 / 237 / 0
+- 凭据 ACL：`DESKTOP-VQAQUO2\11025 | FullControl | inherited=False`（收紧前对 Authenticated Users 可读）
+- 隔离包校验：`node scripts\verify-plugin.mjs dist/release` 退出码 0
+- 四项发布校验：`contents=0 / meta=0 / verify=0 / zip=0`
+
+未实测：
+
+- 真实宿主安装（被平台签名挡住）
+- 审批卡片、会话绑定、UI 呈现
+- 微信真机在**新版配置**下（`allowedUsers` 生效后）的收发——升级后需要重新走一遍
