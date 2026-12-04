@@ -31,3 +31,25 @@ test('_parseApproval：非批准输入一律 reject（fail-closed）', () => {
     assert.equal(parse(s), 'reject', `输入 ${JSON.stringify(s)} 应 reject`)
   }
 })
+
+// P0-2：微信账号不是身份凭证——谁能给 bot 发消息，谁就能驱动 agent 跑命令。
+// 白名单缺省为空，语义必须是「全拒」，而不是「不限」。
+const allowed = (list) => {
+  const ch = Object.create(IlinkChannel.prototype)
+  ch.allowedUsers = list
+  return (id) => ch._isAllowed(id)
+}
+
+test('_isAllowed：空名单拒绝一切（fail-closed）', () => {
+  const isAllowed = allowed([])
+  assert.equal(isAllowed('wxid_anyone'), false)
+  assert.equal(isAllowed(''), false)
+})
+
+test('_isAllowed：只有名单内的 chatId 放行', () => {
+  const isAllowed = allowed(['wxid_me'])
+  assert.equal(isAllowed('wxid_me'), true)
+  assert.equal(isAllowed('wxid_other'), false)
+  // 类型不一致也不能蒙混
+  assert.equal(allowed([123])(123), true)
+})

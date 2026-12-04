@@ -11,18 +11,30 @@ import { Channel } from '../core/channels.mjs'
 const SEND_INTERVAL_MS = 2000
 
 export class IlinkChannel extends Channel {
-  constructor({ client = ilink, creds, botAgent, sendIntervalMs = SEND_INTERVAL_MS }) {
+  constructor({ client = ilink, creds, botAgent, sendIntervalMs = SEND_INTERVAL_MS, allowedUsers = [] }) {
     super('ilink')
     this.client = client
     this.creds = creds
     this.botAgent = botAgent
     this.sendIntervalMs = sendIntervalMs
+    // 发送者白名单：空数组 = 拒绝一切（fail-closed）。
+    // 微信账号不是身份凭证——谁能给 bot 发消息，谁就能驱动 agent 在本机跑命令。
+    // 所以默认必须是「没人被允许」，由用户在 config 里显式填入自己的 chatId。
+    this.allowedUsers = Array.isArray(allowedUsers) ? allowedUsers.map(String) : []
     this.pendingApproval = new Map() // chatId -> { resolve, timer }
     this.contextTokens = new Map() // chatId -> 最近一条入站消息的 context_token（回复时回传）
     this.lastSendAt = 0
     this.sendQueue = Promise.resolve()
     this.abort = new AbortController()
     this.cred = null
+  }
+
+  /** 只有显式列在 allowedUsers 里的 chatId 才放行；空列表等于全拒（fail-closed）。 */
+  _isAllowed(chatId) {
+    if (this.allowedUsers.length === 0) return false
+    const id = String(chatId)
+    // 两边都归一再比：配置里写数字、事件里给字符串时不会漏判。
+    return this.allowedUsers.some((u) => String(u) === id)
   }
 
   /** 串行调速：保证任意两次发送间隔 ≥ sendIntervalMs（并发调用也按队列排队）。 */
@@ -60,7 +72,14 @@ export class IlinkChannel extends Channel {
         buf = resp.get_updates_buf ?? buf
         this.creds.saveBuf(buf)
         for (const m of this.client.normalizeInboundMessages(resp)) {
-          if (m.from && (m.text || m.voiceText)) this._handleInbound(m)
+          if (!m.from) continue
+          if (!this._isAllowed(m.from)) {
+            // 静默丢弃：不回复、不建会话。回复等于告诉陌生人这个 bot 存在。
+            // 日志只打前 6 位（P1-7：chatId 不入日志）。
+            console.warn(`[ilink] 拒绝未授权发送者 ${String(m.from).slice(0, 6)}…（在 config 的 channels.ilink.allowedUsers 里加上它再重启）`)
+            continue
+          }
+          if (m.text || m.voiceText) this._handleInbound(m)
         }
       } catch (err) {
         if (this.abort.signal.aborted) break

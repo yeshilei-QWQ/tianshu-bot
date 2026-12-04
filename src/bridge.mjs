@@ -245,7 +245,12 @@ export function buildRegistry(config, { ilinkCreds, botAgent = 'Tianshu Weixin C
     cli: () => new CliChannel(),
     acp: () => new AcpChannel(),
     qq: () => new QqChannel(),
-    ilink: () => new IlinkChannel({ creds: ilinkCreds, botAgent }),
+    ilink: () => new IlinkChannel({
+      creds: ilinkCreds,
+      botAgent,
+      // 白名单从配置透传；缺省空数组 = 全拒（fail-closed，ISSUES P0-2）
+      allowedUsers: config.channels?.ilink?.allowedUsers ?? [],
+    }),
   }
   for (const [id, factory] of Object.entries(factories)) {
     if (config.channels?.[id]?.enabled) registry.register(factory())
@@ -302,7 +307,9 @@ export async function startBridge({
     const ilinkCreds = createIlinkStore(ilinkStateDirCfg ? absFromRoot(ilinkStateDirCfg) : stateDir)
     const registry = buildRegistry(config, { ilinkCreds })
 
-    const policy = config.approvals?.policy ?? 'skip'
+    // 默认 ask 而不是 skip：skip 等于 dangerously-skip-permissions，
+    // 任何能发消息给 bot 的账号都能让 agent 无确认地执行写类工具（ISSUES P0-2）。
+    const policy = config.approvals?.policy ?? 'ask'
     const approvalMode = resolveApprovalMode(policy)
     const runTurn = createTurnRunner({ client, policy, progressCfg: config.progress ?? {}, now, sleep })
 
@@ -325,6 +332,11 @@ export async function startBridge({
           let sessionId = store.get(chatId)
           if (!sessionId) {
             const cwd = store.getCwd(chatId) ?? config.serve.cwd
+            if (!cwd) {
+              // 不再默认 homedir：那等于把用户主目录交给微信消息驱动（ISSUES P0-2）。
+              await ch.sendText(chatId, '[桥] 未配置工作区：请在 config 的 serve.cwd 指定一个目录（不要填用户主目录），或用 /ws <路径> 指定后重发。')
+              return
+            }
             sessionId = await client.createSession({
               cwd,
               title: `tianshu-bot:${chatId}`,

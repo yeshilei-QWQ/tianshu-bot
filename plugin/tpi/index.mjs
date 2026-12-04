@@ -22,7 +22,6 @@
 // wechat_status 呈现。
 
 import { join } from 'node:path'
-import { homedir } from 'node:os'
 import { defineTianshuPlugin } from './tpi.mjs'
 import {
   startBridge,
@@ -93,10 +92,15 @@ function noteError(err) {
 export function defaultConfig() {
   return {
     stateDir: './.state',
-    serve: { cwd: homedir() }, // baseUrl/token 交给 resolveServeTarget 探测
-    approvals: { policy: 'skip' },
+    // 不默认 homedir：工作区必须是用户显式指定的目录（ISSUES P0-2）。
+    // 缺 cwd 时桥会回提示而不是在用户主目录里跑 agent。
+    serve: {},
+    // ask 而不是 skip：写类工具每次都要微信侧确认。
+    // skip 等于 dangerously-skip-permissions，任何能加 bot 的账号都能驱动宿主任意执行。
+    approvals: { policy: 'ask' },
     progress: { enabled: true },
-    channels: { ilink: { enabled: true, stateDir: './.state' } },
+    // allowedUsers 缺省为空 = 全部拒绝（fail-closed）。用户必须显式填入自己的 chatId。
+    channels: { ilink: { enabled: true, stateDir: './.state', allowedUsers: [] } },
     workspaces: {},
   }
 }

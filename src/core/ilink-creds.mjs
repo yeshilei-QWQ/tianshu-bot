@@ -5,6 +5,7 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { execFileSync } from 'node:child_process'
 
 /** 解析状态目录：优先显式 stateDir，其次 $DSH_HOME，最后 ~/.dsh。 */
 export function resolveStateDir(configStateDir) {
@@ -21,13 +22,43 @@ function loadJson(file, def) {
   }
 }
 
+/**
+ * 尽力把凭据文件收窄到「只有当前用户可读写」。
+ *
+ * 为什么不能只靠 writeFileSync 的 mode：Windows 上 Node 不映射 POSIX 权限位，
+ * `{ mode: 0o600 }` 是 no-op，写入后实测仍是 666（ISSUES P0-4）。文件的实际
+ * 访问控制取决于父目录继承来的 ACL——仓库根目录常常对 Authenticated Users 可读。
+ *
+ * 所以这里在 win32 上用 icacls 断开继承并只授权当前用户；失败时静默降级
+ * （无权限、icacls 缺失等），不能因为收紧失败就让写凭据失败。
+ */
+function tightenAcl(file) {
+  if (process.platform === 'win32') {
+    const user = process.env.USERNAME
+    if (!user) return
+    try {
+      execFileSync('icacls', [file, '/inheritance:r', '/grant:r', `${user}:F`], {
+        stdio: 'ignore',
+        windowsHide: true,
+        timeout: 5000,
+      })
+    } catch {
+      // 降级：ACL 仍由父目录决定。SETUP.md 的「已知限制」里写了这条。
+    }
+    return
+  }
+  // POSIX 上 mode 有效；这里再确认一次（rename 保留的是临时文件的 mode）。
+  try { fs.chmodSync(file, 0o600) } catch { /* 忽略 */ }
+}
+
 function saveJson(file, data) {
   fs.mkdirSync(path.dirname(file), { recursive: true })
-  // 原子写 + 0600 权限：先写临时文件再 rename，避免中途崩溃留下半截文件；
-  // 0o600 防止 bot_token 等凭据对同机其它用户可读（安全不变量 INV-S1）
+  // 原子写：先写临时文件再 rename，避免中途崩溃留下半截文件。
+  // POSIX 上 mode 0o600 生效；Windows 上是 no-op，靠 tightenAcl 用 icacls 收窄（P0-4）。
   const tmp = `${file}.${process.pid}.${Date.now()}.tmp`
   fs.writeFileSync(tmp, JSON.stringify(data, null, 2), { mode: 0o600 })
   fs.renameSync(tmp, file)
+  tightenAcl(file)
 }
 
 /** 以 stateDir 为根创建状态存储。stateDir 省略时走 resolveStateDir 的缺省

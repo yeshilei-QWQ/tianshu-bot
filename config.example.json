@@ -6,7 +6,7 @@
     "cwd": "REPLACE_WITH_PROJECT_DIR",
     "approvalMode": "dangerously-skip-permissions"
   },
-  "approvals": { "policy": "skip" },
+  "approvals": { "policy": "ask" },
   "progress": {
     "enabled": true,
     "startAfterMs": 60000,
@@ -20,7 +20,7 @@
     "cli": { "enabled": true },
     "acp": { "enabled": false },
     "qq": { "enabled": false },
-    "ilink": { "enabled": false, "stateDir": "./.state" }
+    "ilink": { "enabled": false, "stateDir": "./.state", "allowedUsers": [] }
   },
   "stateDir": "./.state"
 }
