@@ -80,3 +80,81 @@ test('单次发送失败不断链，后续仍能发', async () => {
   await ch.sendText('u1', 'b') // 不应被上一次失败卡住
   assert.equal(calls.length, 2)
 })
+
+test('非文本消息（image / nonTextTypes）触发不支持提示并带上本次 contextToken（P1-3）', async () => {
+  const sent = []
+  const inboundBatches = [
+    [
+      { from: 'u1', image: { url: 'https://img/1.png' }, contextToken: 'CTX-IMG-1' },
+      { from: 'u2', nonTextTypes: ['file'], contextToken: 'CTX-FILE-2' },
+    ],
+  ]
+  let polls = 0
+  let ch
+  const client = {
+    async getUpdates() {
+      polls += 1
+      if (polls === 1) return { get_updates_buf: 'buf-1' }
+      await ch.stop()
+      return {}
+    },
+    normalizeInboundMessages(resp) {
+      return resp?.get_updates_buf ? inboundBatches.shift() ?? [] : []
+    },
+    async sendMessage(args) {
+      sent.push(args)
+      return { ret: 0 }
+    },
+  }
+  const creds = { loadCredentials: () => ({ bot_token: 'T', baseurl: 'https://x' }), loadBuf: () => '', saveBuf: () => {} }
+  ch = new IlinkChannel({ client, creds, botAgent: 'test', sendIntervalMs: 1, allowedUsers: ['u1', 'u2'] })
+  ch.cred = creds.loadCredentials()
+  await ch._pollLoop()
+  // _pollLoop 中的 sendText 是异步触发的，等发送队列排空
+  await ch.sendQueue
+
+  assert.equal(sent.length, 2)
+  assert.equal(sent[0].to, 'u1')
+  assert.equal(sent[0].contextToken, 'CTX-IMG-1')
+  assert.match(sent[0].text, /暂不支持图片\/文件消息/)
+  assert.equal(sent[1].to, 'u2')
+  assert.equal(sent[1].contextToken, 'CTX-FILE-2')
+  assert.match(sent[1].text, /暂不支持图片\/文件消息/)
+})
+
+test('未授权用户消息被静默拒绝，不回复也不记录 contextToken', async () => {
+  const sent = []
+  const userMsgs = []
+  let polls = 0
+  let ch
+  const client = {
+    async getUpdates() {
+      polls += 1
+      if (polls === 1) return { get_updates_buf: 'buf-1' }
+      await ch.stop()
+      return {}
+    },
+    normalizeInboundMessages(resp) {
+      return resp?.get_updates_buf
+        ? [
+            { from: 'stranger', text: 'hello', contextToken: 'CTX-STRANGER' },
+            { from: 'stranger', image: { url: 'x' }, contextToken: 'CTX-STRANGER-2' },
+          ]
+        : []
+    },
+    async sendMessage(args) {
+      sent.push(args)
+      return { ret: 0 }
+    },
+  }
+  const creds = { loadCredentials: () => ({ bot_token: 'T', baseurl: 'https://x' }), loadBuf: () => '', saveBuf: () => {} }
+  ch = new IlinkChannel({ client, creds, botAgent: 'test', sendIntervalMs: 1, allowedUsers: ['u1'] })
+  ch.cred = creds.loadCredentials()
+  ch.onUserMessage = (from, text) => userMsgs.push({ from, text })
+  await ch._pollLoop()
+  await ch.sendQueue
+
+  assert.equal(sent.length, 0)
+  assert.equal(userMsgs.length, 0)
+  assert.equal(ch.contextTokens.has('stranger'), false)
+})

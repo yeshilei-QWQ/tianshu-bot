@@ -10,7 +10,7 @@ const BASE = 'http://127.0.0.1:3100'
 function makeFetchImpl({ status = 200, body } = {}) {
   const calls = []
   const impl = async (url, opts) => {
-    calls.push({ url, method: opts?.method, headers: opts?.headers, body: opts?.body })
+    calls.push({ url, method: opts?.method, headers: opts?.headers, body: opts?.body, signal: opts?.signal })
     return {
       ok: status >= 200 && status < 300,
       status,
@@ -164,4 +164,27 @@ test('空响应体不崩（204/空 body）', async () => {
   const client = new TianshuClient({ baseUrl: BASE, token: 'T', fetchImpl })
   const r = await client.abort('s1')
   assert.equal(r, null)
+})
+
+test('P0-3：请求携带 AbortSignal（timeout）', async () => {
+  const fetchImpl = makeFetchImpl({ body: { ok: true } })
+  const client = new TianshuClient({ baseUrl: BASE, token: 'T', fetchImpl })
+  await client.prompt('s1', 'hi')
+  assert.ok(fetchImpl.calls[0].signal instanceof AbortSignal, '应向 fetch 传递 AbortSignal')
+})
+
+test('P0-3：请求超时错误不被误判为 409 重试', async () => {
+  let attempts = 0
+  let waited = 0
+  const fetchImpl = async () => {
+    attempts += 1
+    throw new DOMException('The operation was aborted due to timeout', 'TimeoutError')
+  }
+  const client = new TianshuClient({ baseUrl: BASE, token: 'T', fetchImpl })
+  await assert.rejects(
+    () => client.prompt('s1', 'hi', { onWait: () => { waited += 1 }, waitMs: 1, maxWaitMs: 5000 }),
+    (err) => err?.name === 'TimeoutError',
+  )
+  assert.equal(attempts, 1, '超时不应按 409 重试')
+  assert.equal(waited, 0, '超时不应触发 onWait')
 })

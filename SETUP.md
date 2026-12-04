@@ -21,7 +21,7 @@
 
 ## 二、写配置
 
-复制 `config.example.json` 为 `config.local.json`，至少填这三项：
+复制 `config.example.json` 为 `config.local.json`，至少填这几项：
 
 ```json
 {
@@ -30,7 +30,13 @@
     "token": "<serve 的 Bearer token>",
     "cwd": "<作为工作区的目录>"
   },
-  "channels": { "ilink": { "enabled": true, "stateDir": "<凭据目录>" } },
+  "channels": {
+    "ilink": {
+      "enabled": true,
+      "stateDir": "<凭据目录>",
+      "allowedUsers": ["<你的微信 chatId>"]
+    }
+  },
   "stateDir": "<运行时状态目录>"
 }
 ```
@@ -38,6 +44,8 @@
 要点：
 
 - `serve.cwd` 是 agent 的工作区。**不要填用户主目录**——微信消息会驱动 agent 在这里跑命令。
+- `channels.ilink.allowedUsers` **必填**：默认空数组 `[]` 表示**全拒（fail-closed）**，且**不支持通配符**（如 `"*"` 无效），只有显式列在数组里的 `chatId` 才会被放行。
+  - 获取 `chatId` 的方法：查看 `<stateDir>/chat-sessions.jsonl`（默认 `./.state/chat-sessions.jsonl`），每行一条 JSON 记录，其中的 `"chatId"` 字段值即为要填入的 ID。
 - `channels.ilink.stateDir` 必须与扫码脚本写入的位置一致，否则插件读不到凭据，会显示「未绑定」。
   扫码脚本的缺省是 `~/.dsh/tianshu-ilink`（可用 `DSH_HOME` 改），所以这里也写同一个目录最省事。
 - 配置里的相对路径按**包根**解析，不是按进程 cwd。
@@ -55,18 +63,18 @@ node bin/ilink-login.mjs
 
 ## 四、起插件 / 装插件
 
-两条路，功能等价：
+> **注意**：发行包内**不含** `src/main.mjs`。拿到发行包后请走下方的「装进天枢」宿主插件路径；「独立进程」仅适用于克隆完整源码仓的场景。
 
-**独立进程**（不依赖插件库，随时可用）
+**装进天枢**（发行包标准路径，随宿主启动，GUI 里能用工具）
+
+- 需要发行包经过平台审核并签名，本地目录直接装会被拒（`not an installation authorization`）
+- 安装后插件的三个工具出现在对话里，不再需要手动起进程
+
+**独立进程**（仅适用于克隆完整源码仓，不依赖插件库）
 
 ```bash
 node src/main.mjs --config config.local.json
 ```
-
-**装进天枢**（随宿主启动，GUI 里能用工具）
-
-- 需要发行包经过平台审核并签名，本地目录直接装会被拒（`not an installation authorization`）
-- 安装后插件的三个工具出现在对话里，不再需要手动起进程
 
 ## 五、自检
 
@@ -83,3 +91,7 @@ node src/main.mjs --config config.local.json
 扫码后必须**删掉 `<stateDir>/updates-buf.json`** 再启动。
 
 原因：游标里存着旧 bot 的身份，对新 bot 无效，表现为「扫码成功但发消息零响应」。
+
+## 七、已知限制
+
+- **Windows 下 `credentials.json` 权限收紧降级**：Windows 上 Node 的 `0o600` 文件权限位不生效，写入凭据时会调用 `icacls` 断开继承并仅授权当前用户完全控制（`/inheritance:r /grant:r <当前用户>:F`）。若因权限不足或 `icacls` 不可用等原因执行失败，会**静默降级**而不中断凭据写入；此时 `credentials.json` 的访问控制完全依赖**父目录的 ACL**，请确保凭据所在目录（`stateDir`）不对无关用户（如 `Authenticated Users`）开放读取权限。

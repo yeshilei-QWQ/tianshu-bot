@@ -33,10 +33,9 @@ import {
   ROOT,
   CHUNK_CHARS,
 } from '../../src/bridge.mjs'
-import { chunkText } from '../../src/core/chunk.mjs'
 import { createStore as createIlinkStore } from '../../src/core/ilink-creds.mjs'
 import * as ilink from '../../src/core/ilink-client.mjs'
-import { maskId, createInboxBuffer, startInboxPoller } from '../../src/plugin-runtime.mjs'
+import { maskId, createInboxBuffer, startInboxPoller, sendChunkedText } from '../../src/plugin-runtime.mjs'
 
 /** 必须与 tianshu.plugin.json 的 id 完全一致，否则宿主拒绝接入。 */
 export const PLUGIN_ID = 'tianshu-wechat-bridge'
@@ -189,7 +188,9 @@ async function bootstrap(token) {
       buffer: inbox,
       client: ilink,
       signal: controller.signal,
+      allowedUsers: config.channels?.ilink?.allowedUsers ?? [],
       onError: noteError,
+      onReject: (masked) => note(`拒绝未授权发送者 ${masked}（在 config 的 channels.ilink.allowedUsers 里加上它）`),
       onInbound: () => { state.lastInboundAt = Date.now() },
     }).catch((err) => {
       if (!controller.signal.aborted) noteError(err)
@@ -343,20 +344,20 @@ export function createTools() {
         }
 
         try {
-          // 长文本必须切分：iLink 对超长消息回 ret=-2 prepare failed，
-          // 与 bridge.mjs 的 flush 同一套规则（ISSUES P1-4）。
-          const pieces = chunkText(text, CHUNK_CHARS)
-          let lastResp
-          for (const piece of pieces) {
-            lastResp = await ilink.sendMessage({
+          // 长文本必须切分且相邻分片间隔 ≥ 2s：iLink 对超长或连发消息回 ret=-2 prepare failed，
+          // 与 bridge.mjs / IlinkChannel 同一套规则（ISSUES P1-4）。
+          const { pieces, lastResp } = await sendChunkedText({
+            text,
+            maxChars: CHUNK_CHARS,
+            send: (piece) => ilink.sendMessage({
               baseUrl: cred.baseurl,
               token: cred.bot_token,
               to,
               text: piece,
               botAgent: 'Tianshu Weixin Channel (tpi)',
               onWarn: (m) => note(`发送告警：${m}`),
-            })
-          }
+            }),
+          })
           state.lastOutboundAt = Date.now()
           // ret=0 只代表服务端**收下**——投递到手机需人目视确认（本项目硬约束）。
           return {

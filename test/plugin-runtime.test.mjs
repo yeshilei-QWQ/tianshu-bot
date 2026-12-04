@@ -5,7 +5,9 @@ import {
   maskId,
   createInboxBuffer,
   startInboxPoller,
+  sendChunkedText,
   DEFAULT_INBOX_CAP,
+  DEFAULT_SEND_INTERVAL_MS,
 } from '../src/plugin-runtime.mjs'
 
 /* ------------------------------ 掩码 ------------------------------ */
@@ -75,6 +77,7 @@ test('startInboxPoller：把入站消息推进缓冲，并持久化游标', asyn
   const inbound = []
   await startInboxPoller({
     creds, buffer, client, signal: ac.signal,
+    allowedUsers: ['u1'],
     sleep: async () => {}, onInbound: (m) => inbound.push(m),
   })
   assert.ok(buffer.size >= 1, `应有入站消息，实际 ${buffer.size}`)
@@ -94,7 +97,11 @@ test('startInboxPoller：空文本/无发信人被跳过', async () => {
     ],
   }
   const buffer = createInboxBuffer()
-  await startInboxPoller({ creds: fakeCreds(), buffer, client, signal: ac.signal, sleep: async () => {} })
+  await startInboxPoller({
+    creds: fakeCreds(), buffer, client, signal: ac.signal,
+    allowedUsers: ['u1', 'u2'],
+    sleep: async () => {},
+  })
   assert.deepEqual(buffer.peek().map((m) => m.text), ['正常'])
 })
 
@@ -125,4 +132,101 @@ test('startInboxPoller：轮询出错走 onError 且不中断循环', async () =
   assert.equal(errs.length, 1, '错误应上报')
   assert.match(errs[0].message, /网络抖动/)
   assert.equal(calls, 2, '出错后应继续下一轮，而不是退出')
+})
+
+test('startInboxPoller：allowedUsers 为空或省略时全部拒绝（fail-closed）', async () => {
+  for (const allowedUsers of [undefined, []]) {
+    const ac = new AbortController()
+    const client = {
+      getUpdates: async () => { ac.abort(); return { get_updates_buf: 'b' } },
+      normalizeInboundMessages: () => [
+        { from: 'o9cq80z8IZ1NpVg63Gg4LdJo0Rzs@im.wechat', text: '未授权消息' },
+      ],
+    }
+    const buffer = createInboxBuffer()
+    const inbound = []
+    const rejected = []
+    await startInboxPoller({
+      creds: fakeCreds(),
+      buffer,
+      client,
+      signal: ac.signal,
+      ...(allowedUsers !== undefined ? { allowedUsers } : {}),
+      sleep: async () => {},
+      onInbound: (m) => inbound.push(m),
+      onReject: (masked) => rejected.push(masked),
+    })
+    assert.equal(buffer.size, 0, 'fail-closed 不应写入 buffer')
+    assert.equal(inbound.length, 0, 'fail-closed 不应触发 onInbound')
+    assert.deepEqual(rejected, ['o9cq80…'], 'onReject 只应收到掩码后的发送者 ID')
+  }
+})
+
+test('startInboxPoller：allowedUsers 仅放行名单内发送者，支持跨类型比对', async () => {
+  const ac = new AbortController()
+  const client = {
+    getUpdates: async () => { ac.abort(); return { get_updates_buf: 'b' } },
+    normalizeInboundMessages: () => [
+      { from: '123456789', text: '数字白名单命中字符串' },
+      { from: 987654321, text: '字符串白名单命中数字' },
+      { from: 'stranger-id-0001', text: '陌生人消息' },
+    ],
+  }
+  const buffer = createInboxBuffer()
+  const rejected = []
+  await startInboxPoller({
+    creds: fakeCreds(),
+    buffer,
+    client,
+    signal: ac.signal,
+    allowedUsers: [123456789, '987654321'],
+    sleep: async () => {},
+    onReject: (masked) => rejected.push(masked),
+  })
+  assert.deepEqual(
+    buffer.peek().map((m) => m.text),
+    ['数字白名单命中字符串', '字符串白名单命中数字'],
+  )
+  assert.deepEqual(rejected, ['strang…'])
+})
+
+/* ------------------------------ 分片节流发送 ------------------------------ */
+
+test('sendChunkedText：单片不等待，多片之间等待 DEFAULT_SEND_INTERVAL_MS', async () => {
+  assert.equal(DEFAULT_SEND_INTERVAL_MS, 2000)
+
+  const singleWaits = []
+  const singleSent = []
+  const singleRes = await sendChunkedText({
+    text: '短消息',
+    maxChars: 10,
+    sleep: async (ms) => singleWaits.push(ms),
+    send: async (piece) => {
+      singleSent.push(piece)
+      return { ret: 0 }
+    },
+  })
+  assert.deepEqual(singleSent, ['短消息'])
+  assert.deepEqual(singleWaits, [], '单片发送不应等待')
+  assert.equal(singleRes.pieces.length, 1)
+
+  const events = []
+  const multiRes = await sendChunkedText({
+    text: 'aaaa\nbbbb\ncccc',
+    maxChars: 6,
+    sleep: async (ms) => events.push(`sleep:${ms}`),
+    send: async (piece) => {
+      events.push(`send:${piece}`)
+      return { ret: 0, last: piece }
+    },
+  })
+  assert.deepEqual(multiRes.pieces, ['aaaa', 'bbbb', 'cccc'])
+  assert.deepEqual(events, [
+    'send:aaaa',
+    'sleep:2000',
+    'send:bbbb',
+    'sleep:2000',
+    'send:cccc',
+  ])
+  assert.deepEqual(multiRes.lastResp, { ret: 0, last: 'cccc' })
 })

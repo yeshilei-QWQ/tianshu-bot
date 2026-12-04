@@ -21,13 +21,18 @@ test('_parseApproval：英文批准词放行', () => {
 })
 
 test('_parseApproval：中文批准词也必须放行（P1-1）', () => {
-  for (const s of ['好', '同意', '批准', '可以', '好，删掉吧']) {
+  for (const s of ['好', '同意', '批准', '可以', '对', '好，删掉吧', '可以！']) {
     assert.equal(parse(s), 'approve', `输入 ${JSON.stringify(s)} 应 approve`)
   }
 })
 
 test('_parseApproval：非批准输入一律 reject（fail-closed）', () => {
-  for (const s of ['n', 'no', '拒绝', '不', '不行', '', '   ', 'anything']) {
+  for (const s of [
+    'n', 'no', '拒绝', '不', '不行', '', '   ', 'anything',
+    // 防止英文前缀/中文前缀误批准（P1-1）
+    'you cannot', 'yuck', 'yet no',
+    '好像不对', '对不起不行', '可以取消吗',
+  ]) {
     assert.equal(parse(s), 'reject', `输入 ${JSON.stringify(s)} 应 reject`)
   }
 })
@@ -50,6 +55,7 @@ test('_isAllowed：只有名单内的 chatId 放行', () => {
   const isAllowed = allowed(['wxid_me'])
   assert.equal(isAllowed('wxid_me'), true)
   assert.equal(isAllowed('wxid_other'), false)
-  // 类型不一致也不能蒙混
-  assert.equal(allowed([123])(123), true)
+  // 跨类型也应正常匹配（配置数字与入站字符串互转）
+  assert.equal(allowed([123])('123'), true)
+  assert.equal(allowed(['123'])(123), true)
 })

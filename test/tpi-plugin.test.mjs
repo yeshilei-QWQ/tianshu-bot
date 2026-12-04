@@ -216,6 +216,13 @@ test('多次 activate 只启动一次桥（幂等）', async () => {
   assert.equal(mod.__state().started, false)
 })
 
+test('defaultConfig：安全默认值（无 homedir、ask 审批、空 allowedUsers）', () => {
+  const cfg = mod.defaultConfig()
+  assert.deepEqual(cfg.serve, {})
+  assert.equal(cfg.approvals?.policy, 'ask')
+  assert.deepEqual(cfg.channels?.ilink?.allowedUsers, [])
+})
+
 test('清理', () => {
   cleanup()
 })

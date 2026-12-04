@@ -19,7 +19,6 @@
 // 逻辑零件在 src/plugin-runtime.mjs（可单测）；本文件只做组装。
 
 import { join } from 'node:path'
-import { homedir } from 'node:os'
 import {
   startBridge,
   loadConfig,
@@ -28,10 +27,11 @@ import {
   acquireLock,
   releaseLock,
   ROOT,
+  CHUNK_CHARS,
 } from '../src/bridge.mjs'
 import { createStore as createIlinkStore } from '../src/core/ilink-creds.mjs'
 import * as ilink from '../src/core/ilink-client.mjs'
-import { maskId, createInboxBuffer, startInboxPoller } from '../src/plugin-runtime.mjs'
+import { maskId, createInboxBuffer, startInboxPoller, sendChunkedText } from '../src/plugin-runtime.mjs'
 
 const LOG_TAG = '[wechat-bridge]'
 
@@ -76,10 +76,13 @@ function noteError(err) {
 export function defaultConfig() {
   return {
     stateDir: './.state',
-    serve: { cwd: homedir() }, // baseUrl/token 交给 resolveServeTarget 探测
-    approvals: { policy: 'skip' },
+    // 不默认 homedir：工作区必须是用户显式指定的目录（ISSUES P0-2）。
+    serve: {},
+    // ask 而不是 skip：写类工具每次都要微信侧确认。
+    approvals: { policy: 'ask' },
     progress: { enabled: true },
-    channels: { ilink: { enabled: true, stateDir: './.state' } },
+    // allowedUsers 缺省为空 = 全部拒绝（fail-closed）。用户必须显式填入自己的 chatId。
+    channels: { ilink: { enabled: true, stateDir: './.state', allowedUsers: [] } },
     workspaces: {},
   }
 }
@@ -139,7 +142,9 @@ async function bootstrap() {
       creds,
       buffer: inbox,
       client: ilink,
+      allowedUsers: config.channels?.ilink?.allowedUsers ?? [],
       onError: noteError,
+      onReject: (masked) => note(`拒绝未授权发送者 ${masked}（在 config 的 channels.ilink.allowedUsers 里加上它）`),
       onInbound: () => { state.lastInboundAt = Date.now() },
     })
     state.mode = 'toolset'
@@ -266,17 +271,21 @@ export const tools = [
       }
 
       try {
-        const resp = await ilink.sendMessage({
-          baseUrl: cred.baseurl,
-          token: cred.bot_token,
-          to,
+        const { pieces, lastResp } = await sendChunkedText({
           text,
-          botAgent: 'Tianshu Weixin Channel (plugin)',
-          onWarn: (m) => note(`发送告警：${m}`),
+          maxChars: CHUNK_CHARS,
+          send: (piece) => ilink.sendMessage({
+            baseUrl: cred.baseurl,
+            token: cred.bot_token,
+            to,
+            text: piece,
+            botAgent: 'Tianshu Weixin Channel (plugin)',
+            onWarn: (m) => note(`发送告警：${m}`),
+          }),
         })
         state.lastOutboundAt = Date.now()
         // ret=0 只代表服务端**收下**——投递到手机需人目视确认（本项目硬约束）。
-        return { content: `已发往 ${maskId(to)}（ret=${resp?.ret ?? 0}）。注意：ret=0 仅表示服务端收下，投递到手机需人工确认。` }
+        return { content: `已发往 ${maskId(to)}（${pieces.length} 片，ret=${lastResp?.ret ?? 0}）。注意：ret=0 仅表示服务端收下，投递到手机需人工确认。` }
       } catch (err) {
         noteError(err)
         return { content: `发送失败：${err?.message ?? err}`, isError: true }

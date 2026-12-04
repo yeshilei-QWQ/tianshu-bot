@@ -51,14 +51,14 @@ function tightenAcl(file) {
   try { fs.chmodSync(file, 0o600) } catch { /* 忽略 */ }
 }
 
-function saveJson(file, data) {
+function saveJson(file, data, { restrict = false } = {}) {
   fs.mkdirSync(path.dirname(file), { recursive: true })
   // 原子写：先写临时文件再 rename，避免中途崩溃留下半截文件。
   // POSIX 上 mode 0o600 生效；Windows 上是 no-op，靠 tightenAcl 用 icacls 收窄（P0-4）。
   const tmp = `${file}.${process.pid}.${Date.now()}.tmp`
   fs.writeFileSync(tmp, JSON.stringify(data, null, 2), { mode: 0o600 })
   fs.renameSync(tmp, file)
-  tightenAcl(file)
+  if (restrict) tightenAcl(file)
 }
 
 /** 以 stateDir 为根创建状态存储。stateDir 省略时走 resolveStateDir 的缺省
@@ -76,7 +76,7 @@ export function createStore(stateDir) {
   return {
     dir,
     loadCredentials: () => loadJson(credFile, null),
-    saveCredentials: (cred) => saveJson(credFile, cred),
+    saveCredentials: (cred) => saveJson(credFile, cred, { restrict: true }),
     /** 解绑：删除凭据文件。返回是否确实删掉了一个文件。 */
     clearCredentials: () => {
       try {

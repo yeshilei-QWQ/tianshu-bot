@@ -80,6 +80,7 @@ export class IlinkChannel extends Channel {
             console.warn(`[ilink] 拒绝未授权发送者 ${maskId(m.from)}（在 config 的 channels.ilink.allowedUsers 里加上它再重启）`)
             continue
           }
+          if (m.contextToken) this.contextTokens.set(m.from, m.contextToken)
           if (m.text || m.voiceText) { this._handleInbound(m); continue }
           // 图片/文件目前不处理，但要明确告知，不能静默丢弃（ISSUES P1-3）：
           // 用户发了图，agent 一无所知、也没提示，只会以为桥坏了。
@@ -111,10 +112,12 @@ export class IlinkChannel extends Channel {
 
   _parseApproval(text) {
     // fail-closed：只有明确的「批准」词才放行，其余（含超时/缺省）一律 reject。
-    // 注意：不能带 `\b` —— 它是 ASCII 词边界，中文字符不构成 word char，
-    // 「好/同意/批准/可以」会被判 reject（ISSUES P1-1）。`^` 已能锚定开头，
-    // 「不好」「no」这类仍会被拒。
-    return /^(y|yes|approve|同意|批准|好|对|可以)/i.test(text.trim()) ? 'approve' : 'reject'
+    // 英文批准词保留 `\b` 词边界，防止 "you cannot"/"yuck"/"yet no" 误批准；
+    // 中文字符不构成 ASCII word char，改为要求整句结束或后接中英文标点/空白，
+    // 防止 "好像不对"/"对不起不行"/"可以取消吗" 误批准（ISSUES P1-1）。
+    return /^((?:y|yes|approve)\b|(?:同意|批准|好|对|可以)(?:$|[，。！？、,.!?\s]))/i.test(String(text ?? '').trim())
+      ? 'approve'
+      : 'reject'
   }
 
   async sendText(chatId, text) {

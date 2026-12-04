@@ -7,10 +7,13 @@
 /** 缓冲上限：够 agent 取，又不至于把内存撑大。 */
 export const DEFAULT_INBOX_CAP = 50
 export const DEFAULT_POLL_RETRY_MS = 1000
+export const DEFAULT_SEND_INTERVAL_MS = 2000
 
 // maskId 移到 core/mask.mjs：通道层（日志）也要用同一份实现。
 // 这里保留 re-export，既有调用方（plugin/index.js、测试）不用改。
-export { maskId } from './core/mask.mjs'
+import { maskId } from './core/mask.mjs'
+import { chunkText, DEFAULT_MAX_CHARS } from './core/chunk.mjs'
+export { maskId }
 
 /** 定长环形缓冲：满了丢最旧的（诊断场景要的永远是最新几条）。 */
 export function createInboxBuffer({ cap = DEFAULT_INBOX_CAP } = {}) {
@@ -49,15 +52,23 @@ export async function startInboxPoller({
   buffer,
   client,
   signal,
+  allowedUsers = [],
   onError = () => {},
   retryMs = DEFAULT_POLL_RETRY_MS,
   onInbound = () => {},
+  onReject = () => {},
   now = Date.now,
   sleep,
 } = {}) {
   const cred = creds.loadCredentials()
   if (!cred?.bot_token) throw new Error('iLink 未登录（先完成扫码绑定）')
   const nap = sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)))
+  const allowedList = Array.isArray(allowedUsers) ? allowedUsers.map(String) : []
+  const isAllowed = (from) => {
+    if (allowedList.length === 0) return false
+    const id = String(from)
+    return allowedList.some((u) => u === id)
+  }
   let buf = creds.loadBuf()
 
   const run = async () => {
@@ -75,6 +86,10 @@ export async function startInboxPoller({
         for (const m of client.normalizeInboundMessages(resp)) {
           const text = (m.text || m.voiceText || '').trim()
           if (!m.from || !text) continue
+          if (!isAllowed(m.from)) {
+            onReject(maskId(m.from))
+            continue
+          }
           buffer.push({ at: now(), from: m.from, text })
           onInbound(m)
         }
@@ -87,4 +102,24 @@ export async function startInboxPoller({
   }
 
   return run()
+}
+
+/**
+ * 分片发送长文本：单片不等待；多片时相邻分片之间等待 intervalMs（对齐 iLink 限流）。
+ */
+export async function sendChunkedText({
+  send,
+  text,
+  maxChars = DEFAULT_MAX_CHARS,
+  intervalMs = DEFAULT_SEND_INTERVAL_MS,
+  sleep,
+}) {
+  const pieces = chunkText(text, maxChars)
+  const nap = sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)))
+  let lastResp
+  for (let i = 0; i < pieces.length; i++) {
+    if (i > 0 && intervalMs > 0) await nap(intervalMs)
+    lastResp = await send(pieces[i], i, pieces.length)
+  }
+  return { pieces, lastResp }
 }
