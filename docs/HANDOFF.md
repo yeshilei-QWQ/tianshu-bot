@@ -878,27 +878,27 @@ node -e "const l=require('fs').readFileSync('.state/chat-sessions.jsonl','utf8')
 
 **P2-1 的处理建议**：报告自己也标了未验证。`bridge.mjs` 的注释有实测结论（`/events` 返回累积事件，必须用游标去重）。改增量拉取等于改与宿主的协议，风险高；建议只改去重键（`ts` → `ts:type`），不动拉取方式。
 
-### 八、下次接手的顺序
+### 八、下次接手的顺序（2026-12-05 收工后）
 
-1. **先补 `config.local.json` 的 `allowedUsers` 并决定 `policy`**——否则升级后微信不能用（见第五节）
-2. 决定 1.0.1 是否上传（发布者核验还没过，上传也会卡在待核验）
-3. 继续修 P1 剩余四条
-4. 修完跑 `node --test`（当前基准 **237 项全绿**）与四项发布校验，升 1.0.2
+1. **若本机长期启用微信桥**：先补本机 `config.local.json` 的 `channels.ilink.allowedUsers` 并对齐运行中的 `serve.baseUrl`（CLI 侧 `RIVET_HOME` 已完成设备授权登录，可直接用 `tianshu-runtime.exe` 起 `3210`）
+2. **插件库上架线（挂起，等外部）**：等发布者核验通过（`verified: true`）并确认审核员可访问的源码仓可见性后，直接上传 `dist\tianshu-wechat-bridge-1.0.2.zip`（SHA-256 `40460a33c2d5a289c5d7a55543639f4bcd362abace40c6e12023e5c20da7034e`，附证据包 `dist\tianshu-wechat-bridge-1.0.2-with-evidence.zip`）
+3. **真实宿主内安装线（挂起，等宿主升级）**：本机 `tianshu-harness v4.1.54` 源码未实现本地安装分支，待新版宿主或平台签名通道打通后补齐 `manifest.md` 要求的目标宿主实装验证
+4. **（可选）**长任务 >70s 进度上报微信真机实测与微信端并发连发 409 实测
 
 ### 九、验证边界
 
 已实测：
 
-- `node --test`：237 / 237 / 0
+- `node --test`：**270 / 270 / 0**
 - 凭据 ACL：`DESKTOP-VQAQUO2\11025 | FullControl | inherited=False`（收紧前对 Authenticated Users 可读）
-- 隔离包校验：`node scripts\verify-plugin.mjs dist/release` 退出码 0
-- 四项发布校验：`contents=0 / meta=0 / verify=0 / zip=0`
+- 四项发布校验（`1.0.2`）：`contents=0 / meta=0 / verify=0 / zip=0`
+- 微信真机新版配置（`allowedUsers` + `policy: ask`）全套实测：文字流式去重、中文审批正负例、`audit.jsonl` 脱敏、7752 字 6 片 ≥2s 调速、`/del` 重建、微信发图 259KB JPEG 下载解密 + 天枢识图
+- CLI 端到端实测：`smoke.mjs`、JSON 锁运行期落盘与退出释放、P1-5 失效会话自动重建
 
 未实测：
 
-- 真实宿主安装（被平台签名挡住）
-- 审批卡片、会话绑定、UI 呈现
-- 微信真机在**新版配置**下（`allowedUsers` 生效后）的收发——升级后需要重新走一遍
+- 真实宿主内安装与 GUI 审批卡片/UI 呈现（受 `v4.1.54` 未实现本地安装分支及发布者未核验阻塞）
+- 微信真机 >70s 长任务进度上报与并发连发 409
 
 ### 十、2026-12-04 续之二 —— 复核补漏与 1.0.1 重打
 
