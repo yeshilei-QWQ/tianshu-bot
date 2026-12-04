@@ -861,7 +861,7 @@ node -e "const l=require('fs').readFileSync('.state/chat-sessions.jsonl','utf8')
 | --- | --- |
 | **1.0.0** | 已于 2026-12-02 00:08 上传插件库，**待核验发布者身份**（14 天窗口）。平台那份 `source_commit=fa2fdfe`。**不要重新生成 1.0.0**，否则本地与平台记录字节不一致 |
 | **1.0.1** | 本地已生成 `dist\tianshu-wechat-bridge-1.0.1.zip`（26 文件，`source_commit=1fadbdc`），四项校验全绿，**未上传**。待发布者核验后再决定是否提交 |
-| **1.0.2** | 本地已生成 `dist\tianshu-wechat-bridge-1.0.2.zip`（28 文件，64912B，`source_commit=69d2ea9`，`release_id=rel_tianshu_wechat_bridge_102`，已含 `src/core/mask.mjs` 与 `src/core/audit.mjs`），四项发布校验全绿，**未上传** |
+| **1.0.2** | 本地已生成 `dist\tianshu-wechat-bridge-1.0.2.zip`（28 文件，66427B，`source_commit=0934172`，`release_id=rel_tianshu_wechat_bridge_102`，SHA-256 `40460a33c2d5a289c5d7a55543639f4bcd362abace40c6e12023e5c20da7034e`），另附带证据交付包 `dist\tianshu-wechat-bridge-1.0.2-with-evidence.zip`（68136B，含 `VERIFICATION-1.0.2.md`），四项发布校验全绿，**未上传** |
 
 发布流程与阻塞点见 `docs/publish.md`；宿主安装要求平台签名（`official/:pluginId/:version/:releaseId.zip`），本地目录装不上是设计。
 
@@ -948,3 +948,16 @@ node -e "const l=require('fs').readFileSync('.state/chat-sessions.jsonl','utf8')
 - **1.0.2 升版与发行包**：
   - `tianshu.plugin.json` 升版至 `1.0.2`（commit `69d2ea9`）并构建 `dist\tianshu-wechat-bridge-1.0.2.zip`（28 文件，64912B，`release_id=rel_tianshu_wechat_bridge_102`，`source_commit=69d2ea9`）；
   - 全量 `node --test` **263/263** 通过，`npm run check:release`、`check-zip.ps1`、`verify-plugin.mjs` 四项发布校验全绿。
+
+### 十四、2026-12-05 续 —— 微信真机全套验收、流式去重与识图打通、1.0.2 最终打包
+
+- **真机发现并修复的流式重复 Bug**（commit `74e1ce9`）：新版 `serve` 原地合并折叠 `text_delta` 换 `seq`，改为在累积快照上重算本轮 `buffer`，真机 1150 字回复验证无重复；
+- **微信识图打通**（commit `0934172`）：`ilink-client.mjs` 新增 `detectImageMime` / `downloadMediaImage`（AES-128-ECB 解密 + 10MiB 上限），经 `Channel.emit` → `bridge.mjs` → `TianshuClient.prompt({ images })` 原生透传，`audit.jsonl` 只记 `imageCount` 不落 base64；
+- **微信真机全套实测通过**：
+  - 文字去重（1150 字无重复）；
+  - 中文审批负例（`好像不对` → `reject` 未建文件）/ 正例（`好，建吧` → `approve` 成功建文件）与 `audit.jsonl` 脱敏落盘；
+  - 7752 字切 6 片 ≥2s 调速发送全 `ret=0` 零限流；
+  - `/del` 归档重建成功；
+  - 微信发图（259KB JPEG）下载解密并由天枢准确识图回复 438 字；
+- **本机 `v4.1.54` 本地插件安装核实**：只读查证 runtime 代码，`POST /plugins/install` 无安装分支（400/403）、`GET /plugins/installed` 硬编码 `plugins: []`，需走插件库或新版宿主；
+- **最终基线与交付**：`node --test` **270/270** 通过，四项发布校验全绿；基于 `0934172` 重打 `1.0.2` 发行包（66427B，SHA-256 `40460a33c2d5a289c5d7a55543639f4bcd362abace40c6e12023e5c20da7034e`）与证据交付包 `dist\tianshu-wechat-bridge-1.0.2-with-evidence.zip`（68136B）；临时测试进程与目录已清理干净。
