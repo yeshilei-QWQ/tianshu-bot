@@ -584,3 +584,21 @@ test('createTurnRunner：空轮询从 initialPollMs 指数退避到 pollMs，且
   assert.deepEqual(delays, [200, 350, 350], '空轮询从 100 退避到 200 再封顶 350')
   assert.deepEqual(sent, ['abc', 'def'], '按可配 chunkChars=3 分片')
 })
+
+test('createTurnRunner：累积快照中服务端原地合并折叠 text_delta 时不重复前缀', async () => {
+  const clock = fakeClock()
+  const userEv = { seq: 1, type: 'user', data: { text: '你好' } }
+  const client = scriptedClient([
+    [userEv, { seq: 12, type: 'text_delta', data: { text: '你好！我在。天枢' } }],
+    [
+      userEv,
+      { seq: 21, type: 'text_delta', data: { text: '你好！我在。天枢聊天桥就绪' } },
+      { seq: 26, type: 'turn_complete', data: { isFinal: true } },
+    ],
+  ])
+  const run = createTurnRunner({ client, progressCfg: { enabled: false }, now: clock.now, sleep: clock.sleep })
+  const { sent, send } = collector()
+  const r = await run('s1', 'chat1', send, [userEv])
+  assert.equal(r.terminal, 'turn_complete')
+  assert.deepEqual(sent, ['你好！我在。天枢聊天桥就绪'])
+})

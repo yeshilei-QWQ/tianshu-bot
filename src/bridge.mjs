@@ -253,7 +253,12 @@ export function createTurnRunner({
     since,
     { ask, terminalTimeoutMs = defaultTerminalTimeoutMs } = {},
   ) {
-    const seen = new Set(since ? since.map(eventKey) : [])
+    const beforeKeys = new Set(since ? since.map(eventKey) : [])
+    let maxBeforeSeq = -Infinity
+    for (const e of since ?? []) {
+      if (typeof e.seq === 'number' && e.seq > maxBeforeSeq) maxBeforeSeq = e.seq
+    }
+    const seen = new Set(beforeKeys)
     const deadline = now() + terminalTimeoutMs
     let lastEmittedAt = now()
     let currentPollMs = Math.min(initialPollMs, pollMs)
@@ -288,8 +293,22 @@ export function createTurnRunner({
 
     while (now() < deadline) {
       const events = await client.events(sessionId)
+      const isCumulativeSnapshot = events.some((e) => (e.seq != null || e.ts != null) && seen.has(eventKey(e)))
       const fresh = events.filter((e) => !seen.has(eventKey(e)))
       for (const e of fresh) seen.add(eventKey(e))
+      if (isCumulativeSnapshot) {
+        // 新版 serve 在流式输出期间会把多个小 text_delta 原地合并折叠成新 seq，
+        // 确认是累积快照时直接从当前快照重算本轮 buffer，避免旧碎片与折叠事件重复累加。
+        buffer = events
+          .filter((e) => (
+            e.type === 'text_delta'
+            && typeof e.data?.text === 'string'
+            && !beforeKeys.has(eventKey(e))
+            && (e.seq == null || e.seq > maxBeforeSeq)
+          ))
+          .map((e) => e.data.text)
+          .join('')
+      }
       // 收到任何事件都说明流还活着（不只是 text_delta）——工具调用本身就是活动信号。
       // 有新事件时切回 initialPollMs 快速轮询以降低首字延迟；空轮询逐步退避到 pollMs。
       if (fresh.length > 0) {
@@ -319,7 +338,7 @@ export function createTurnRunner({
           })
           continue
         }
-        if (e.type === 'text_delta' && typeof e.data?.text === 'string') {
+        if (!isCumulativeSnapshot && e.type === 'text_delta' && typeof e.data?.text === 'string') {
           buffer += e.data.text
         }
         // 长任务进度：tracker 自己决定该不该发（短任务沉默 / 节流 / 无新信息），
