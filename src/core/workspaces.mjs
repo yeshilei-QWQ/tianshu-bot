@@ -30,8 +30,12 @@ export function norm(p) {
 
 /** candidate 是否在 root 之内（含 root 自身）。 */
 export function isInside(candidate, root) {
-  const c = norm(candidate)
-  const r = norm(root)
+  // Windows 路径大小写不敏感，但 norm() 只做 resolve 不统一大小写，
+  // 资源管理器复制出的小写盘符会被误拒（ISSUES P1-8）。仅 win32 降级比较，
+  // 其它平台保持大小写敏感；越权方向（C:/projX 对 C:/proj）仍然拒绝。
+  const win = process.platform === 'win32'
+  const c = win ? norm(candidate).toLowerCase() : norm(candidate)
+  const r = win ? norm(root).toLowerCase() : norm(root)
   if (c === r) return true
   return c.startsWith(r + sep) || c.startsWith(r + '/')
 }

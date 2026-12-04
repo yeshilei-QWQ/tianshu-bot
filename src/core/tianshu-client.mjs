@@ -8,6 +8,11 @@
 // 注意：本桥不注册 delegate-capabilities（apply_edit/terminal_exec）——让内核走
 //       本地落盘路径，聊天桥不需要客户端代写文件（与 #61 的委托挂起也无关）。
 
+// 请求超时：serve 挂起时不能把整轮卡死在 await 上（ISSUES P0-3）。
+// events 是 700ms 一轮的短轮询，给 15s 足够；prompt 要等 serve 接收并开跑，给 30s。
+export const DEFAULT_TIMEOUT_MS = 15_000
+export const PROMPT_TIMEOUT_MS = 30_000
+
 export class TianshuClient {
   constructor({ baseUrl, token, fetchImpl = fetch }) {
     this.baseUrl = baseUrl.replace(/\/$/, '')
@@ -22,11 +27,14 @@ export class TianshuClient {
     }
   }
 
-  async #req(method, path, body) {
+  async #req(method, path, body, { timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
     const res = await this.fetch(`${this.baseUrl}${path}`, {
       method,
       headers: this.headers(),
       body: body === undefined ? undefined : JSON.stringify(body),
+      // 无 signal 时，TCP 连上但不响应会让 deadline 永远检查不到（P0-3）。
+      // 超时抛 TimeoutError，调用方不会把它误判成 409。
+      signal: AbortSignal.timeout(timeoutMs),
     })
     const text = await res.text()
     let data = null
@@ -59,7 +67,7 @@ export class TianshuClient {
     const deadline = Date.now() + maxWaitMs
     for (;;) {
       try {
-        return await this.#req('POST', `/sessions/${sessionId}/prompt`, { prompt: text })
+        return await this.#req('POST', `/sessions/${sessionId}/prompt`, { prompt: text }, { timeoutMs: PROMPT_TIMEOUT_MS })
       } catch (err) {
         const busy = /→ 409:/.test(String(err?.message ?? ''))
         if (!busy || Date.now() >= deadline) throw err

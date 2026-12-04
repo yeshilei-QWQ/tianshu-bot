@@ -32,7 +32,9 @@ import {
   acquireLock,
   releaseLock,
   ROOT,
+  CHUNK_CHARS,
 } from '../../src/bridge.mjs'
+import { chunkText } from '../../src/core/chunk.mjs'
 import { createStore as createIlinkStore } from '../../src/core/ilink-creds.mjs'
 import * as ilink from '../../src/core/ilink-client.mjs'
 import { maskId, createInboxBuffer, startInboxPoller } from '../../src/plugin-runtime.mjs'
@@ -337,18 +339,24 @@ export function createTools() {
         }
 
         try {
-          const resp = await ilink.sendMessage({
-            baseUrl: cred.baseurl,
-            token: cred.bot_token,
-            to,
-            text,
-            botAgent: 'Tianshu Weixin Channel (tpi)',
-            onWarn: (m) => note(`发送告警：${m}`),
-          })
+          // 长文本必须切分：iLink 对超长消息回 ret=-2 prepare failed，
+          // 与 bridge.mjs 的 flush 同一套规则（ISSUES P1-4）。
+          const pieces = chunkText(text, CHUNK_CHARS)
+          let lastResp
+          for (const piece of pieces) {
+            lastResp = await ilink.sendMessage({
+              baseUrl: cred.baseurl,
+              token: cred.bot_token,
+              to,
+              text: piece,
+              botAgent: 'Tianshu Weixin Channel (tpi)',
+              onWarn: (m) => note(`发送告警：${m}`),
+            })
+          }
           state.lastOutboundAt = Date.now()
           // ret=0 只代表服务端**收下**——投递到手机需人目视确认（本项目硬约束）。
           return {
-            content: `已发往 ${maskId(to)}（ret=${resp?.ret ?? 0}）。注意：ret=0 仅表示服务端收下，投递到手机需人工确认。`,
+            content: `已发往 ${maskId(to)}（${pieces.length} 片，ret=${lastResp?.ret ?? 0}）。注意：ret=0 仅表示服务端收下，投递到手机需人工确认。`,
           }
         } catch (err) {
           noteError(err)

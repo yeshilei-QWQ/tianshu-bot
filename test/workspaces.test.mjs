@@ -68,6 +68,15 @@ test('isInside：同路径 / 子路径 / 前缀相似但不同', () => {
   assert.equal(isInside('C:/pp', 'C:/p'), false) // 前缀相似但不是子目录
 })
 
+test('isInside：Windows 盘符与路径大小写不敏感（P1-8）', () => {
+  // 用户在资源管理器里复制出来的路径常常是小写盘符，而配置里写的是大写。
+  // 归一化只走 path.resolve，不统一大小写，比较却是字符串前缀判断。
+  assert.equal(isInside('c:/proj/A', 'C:/proj'), true)
+  assert.equal(isInside('C:/proj/A', 'c:/proj'), true)
+  // 越权方向仍必须拒绝
+  assert.equal(isInside('C:/projX', 'C:/proj'), false)
+})
+
 test('describeWorkspaces 渲染清单与当前标记', () => {
   const cfg = { aliases: new Map([['bot', 'C:/p/bot']]), allowedRoots: [] }
   const text = describeWorkspaces(cfg, norm('C:/p/bot'))

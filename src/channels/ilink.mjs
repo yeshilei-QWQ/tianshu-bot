@@ -85,8 +85,11 @@ export class IlinkChannel extends Channel {
   }
 
   _parseApproval(text) {
-    // fail-closed：只有明确的「批准」词才放行，其余（含超时/缺省）一律 reject
-    return /^(y|yes|approve|同意|批准|好|对|可以)\b/i.test(text.trim()) ? 'approve' : 'reject'
+    // fail-closed：只有明确的「批准」词才放行，其余（含超时/缺省）一律 reject。
+    // 注意：不能带 `\b` —— 它是 ASCII 词边界，中文字符不构成 word char，
+    // 「好/同意/批准/可以」会被判 reject（ISSUES P1-1）。`^` 已能锚定开头，
+    // 「不好」「no」这类仍会被拒。
+    return /^(y|yes|approve|同意|批准|好|对|可以)/i.test(text.trim()) ? 'approve' : 'reject'
   }
 
   async sendText(chatId, text) {
