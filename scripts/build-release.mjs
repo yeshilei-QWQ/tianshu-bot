@@ -58,7 +58,13 @@ if (missing.length > 0) {
 const relOf = (abs) => relative(ROOT, abs).replace(/\\/g, '/')
 // LICENSE 属于发布规则里要求纳入的「许可」资源。
 const licenseFile = existsSync(join(ROOT, 'LICENSE')) ? ['LICENSE'] : []
-const packageFiles = ['tianshu.plugin.json', ...licenseFile, ...[...seen].map(relOf)].sort()
+// 环境布置文件：扫码 CLI、配置模板、说明。它们不属于测试或开发产物，
+// 而是「装完能不能真正跑起来」所必需的（ISSUES P0-1 的实际解法）。
+// bin/ilink-login.mjs 的依赖只有 node:readline + 包内 src/core 两个模块，
+// 无二维码库时降级为打印链接，因此可独立运行。
+const setupFiles = ['config.example.json', 'SETUP.md', 'bin/ilink-login.mjs']
+  .filter((rel) => existsSync(join(ROOT, rel)))
+const packageFiles = ['tianshu.plugin.json', ...licenseFile, ...setupFiles, ...[...seen].map(relOf)].sort()
 
 /* ------------------------------ 发行记录 ------------------------------ */
 
