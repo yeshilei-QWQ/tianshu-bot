@@ -8,17 +8,9 @@
 export const DEFAULT_INBOX_CAP = 50
 export const DEFAULT_POLL_RETRY_MS = 1000
 
-/**
- * 掩码标识（bot id / chatId）。只露前 6 位。
- *
- * 为什么要掩码：这些值会被 agent 读进上下文再吐给用户，而 `wechat_status`
- * 的用途正是「排查没反应」——那次输出很可能被贴到 issue 或聊天里。
- */
-export function maskId(v) {
-  const s = String(v ?? '')
-  if (!s) return ''
-  return s.length <= 6 ? '***' : `${s.slice(0, 6)}…`
-}
+// maskId 移到 core/mask.mjs：通道层（日志）也要用同一份实现。
+// 这里保留 re-export，既有调用方（plugin/index.js、测试）不用改。
+export { maskId } from './core/mask.mjs'
 
 /** 定长环形缓冲：满了丢最旧的（诊断场景要的永远是最新几条）。 */
 export function createInboxBuffer({ cap = DEFAULT_INBOX_CAP } = {}) {

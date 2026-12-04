@@ -4,6 +4,7 @@
 // 每个微信用户（ilink_user_id = from_user_id）对应一个聊天会话，ChatSessionStore 由 main.mjs 负责。
 import * as ilink from '../core/ilink-client.mjs'
 import { Channel } from '../core/channels.mjs'
+import { maskId } from '../core/mask.mjs'
 
 // 两条发送之间的最小间隔（毫秒）。iLink 限流很敏感：实测短时间连发会返回
 // ret=-2 errmsg=prepare failed（且退避 30s 也未必恢复）。取值对齐参考实现
@@ -76,10 +77,15 @@ export class IlinkChannel extends Channel {
           if (!this._isAllowed(m.from)) {
             // 静默丢弃：不回复、不建会话。回复等于告诉陌生人这个 bot 存在。
             // 日志只打前 6 位（P1-7：chatId 不入日志）。
-            console.warn(`[ilink] 拒绝未授权发送者 ${String(m.from).slice(0, 6)}…（在 config 的 channels.ilink.allowedUsers 里加上它再重启）`)
+            console.warn(`[ilink] 拒绝未授权发送者 ${maskId(m.from)}（在 config 的 channels.ilink.allowedUsers 里加上它再重启）`)
             continue
           }
-          if (m.text || m.voiceText) this._handleInbound(m)
+          if (m.text || m.voiceText) { this._handleInbound(m); continue }
+          // 图片/文件目前不处理，但要明确告知，不能静默丢弃（ISSUES P1-3）：
+          // 用户发了图，agent 一无所知、也没提示，只会以为桥坏了。
+          if (m.image || (Array.isArray(m.nonTextTypes) && m.nonTextTypes.length > 0)) {
+            this.sendText(m.from, '[桥] 暂不支持图片/文件消息，目前只接收文字与语音转写。').catch(() => {})
+          }
         }
       } catch (err) {
         if (this.abort.signal.aborted) break
@@ -92,7 +98,7 @@ export class IlinkChannel extends Channel {
   _handleInbound(m) {
     const prompt = (m.text || '').trim() + (m.voiceText ? (m.text ? '\n' : '') + m.voiceText.trim() : '')
     if (m.contextToken) this.contextTokens.set(m.from, m.contextToken)
-    console.log(`[ilink] 入站 from=${m.from} hasCtx=${Boolean(m.contextToken)} textLen=${prompt.length}`)
+    console.log(`[ilink] 入站 from=${maskId(m.from)} hasCtx=${Boolean(m.contextToken)} textLen=${prompt.length}`)
     const pending = this.pendingApproval.get(m.from)
     if (pending) {
       clearTimeout(pending.timer)
@@ -114,7 +120,7 @@ export class IlinkChannel extends Channel {
   async sendText(chatId, text) {
     // fail-safe：iLink 对空消息返回 ret=-2 errmsg=invalid arguments（会被误判为限流重试）。
     if (!String(text ?? '').trim()) {
-      console.warn(`[ilink] 跳过空消息 to=${chatId}`)
+      console.warn(`[ilink] 跳过空消息 to=${maskId(chatId)}`)
       return { skipped: true }
     }
     const contextToken = this.contextTokens.get(chatId)
@@ -125,10 +131,10 @@ export class IlinkChannel extends Channel {
         contextToken, botAgent: this.botAgent,
         onWarn: (m) => console.warn(`[ilink] ${m}`),
       })
-      console.log(`[ilink] 发送 ok to=${chatId} ret=${resp?.ret ?? 0} hasCtx=${Boolean(contextToken)} textLen=${text.length}`)
+      console.log(`[ilink] 发送 ok to=${maskId(chatId)} ret=${resp?.ret ?? 0} hasCtx=${Boolean(contextToken)} textLen=${text.length}`)
       return resp
     } catch (err) {
-      console.error(`[ilink] 发送失败 to=${chatId} hasCtx=${Boolean(contextToken)}: ${err?.message ?? err}`)
+      console.error(`[ilink] 发送失败 to=${maskId(chatId)} hasCtx=${Boolean(contextToken)}: ${err?.message ?? err}`)
       throw err
     }
   }
