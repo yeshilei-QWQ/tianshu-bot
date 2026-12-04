@@ -63,13 +63,16 @@ export class TianshuClient {
    * already running」），体验上就是"发得快就报错"；这里改为**等上一轮收尾后
    * 指数退避重试**，maxWaitMs 兜底——超时仍照旧抛出，不吞错。
    */
-  async prompt(sessionId, text, { onWait, maxWaitMs = 120_000, retryBaseMs, retryMaxMs = 5000, waitMs } = {}) {
+  async prompt(sessionId, text, { onWait, maxWaitMs = 120_000, retryBaseMs, retryMaxMs = 5000, waitMs, images } = {}) {
     const baseMs = retryBaseMs ?? waitMs ?? 1000
+    const body = Array.isArray(images) && images.length > 0
+      ? { prompt: text, images: images.slice(0, 4) }
+      : { prompt: text }
     const deadline = Date.now() + maxWaitMs
     let attempt = 0
     for (;;) {
       try {
-        return await this.#req('POST', `/sessions/${sessionId}/prompt`, { prompt: text }, { timeoutMs: PROMPT_TIMEOUT_MS })
+        return await this.#req('POST', `/sessions/${sessionId}/prompt`, body, { timeoutMs: PROMPT_TIMEOUT_MS })
       } catch (err) {
         const busy = /→ 409:/.test(String(err?.message ?? ''))
         if (!busy || Date.now() >= deadline) throw err

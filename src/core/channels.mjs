@@ -4,8 +4,14 @@
 
 export class Channel {
   constructor(id) { this.id = id }
-  /** 收到一条用户消息。实现方调用 onUserMessage(chatId, text)。 */
+  /** 收到一条用户消息。实现方调用 emit(chatId, text, extra) 或 onUserMessage(chatId, text, extra)。 */
   setHandler(onUserMessage) { this.onUserMessage = onUserMessage }
+  emit(chatId, text, extra) {
+    if (typeof this.onUserMessage !== 'function') return undefined
+    return extra === undefined
+      ? this.onUserMessage(chatId, text)
+      : this.onUserMessage(chatId, text, extra)
+  }
   /** 向某 chatId 发文本。 */
   async sendText(_chatId, _text) { throw new Error('not implemented') }
   /** 可选：向某 chatId 提问并等待回复（approvals.policy=ask 时使用）。 */

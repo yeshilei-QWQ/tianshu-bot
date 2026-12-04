@@ -214,3 +214,23 @@ test('P2-7：409 繁忙时按指数退避重试并封顶 retryMaxMs', async () =
   assert.equal(attempts, 4)
   assert.deepEqual(waits, [5, 10, 12])
 })
+
+test('prompt：携带 images 时透传且最多截断为 4 张，未传则不带 images 字段', async () => {
+  const fetchImpl = makeFetchImpl({ body: { ok: true } })
+  const client = new TianshuClient({ baseUrl: BASE, token: 'T', fetchImpl })
+  const imgs = [
+    'data:image/png;base64,a',
+    'data:image/png;base64,b',
+    'data:image/png;base64,c',
+    'data:image/png;base64,d',
+    'data:image/png;base64,e',
+  ]
+  await client.prompt('s1', '看图', { images: imgs })
+  assert.deepEqual(JSON.parse(fetchImpl.calls[0].body), {
+    prompt: '看图',
+    images: imgs.slice(0, 4),
+  })
+
+  await client.prompt('s1', '纯文字', { images: [] })
+  assert.deepEqual(JSON.parse(fetchImpl.calls[1].body), { prompt: '纯文字' })
+})

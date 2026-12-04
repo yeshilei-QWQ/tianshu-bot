@@ -477,9 +477,16 @@ export async function startBridge({
         audit,
         channel: ch.id,
       })
-      ch.setHandler(async (chatId, text) => {
+      ch.setHandler(async (chatId, text, extra) => {
         try {
-          audit.logInbound({ channel: ch.id, chatId, text, sessionId: store.get(chatId) })
+          const images = Array.isArray(extra?.images) && extra.images.length > 0 ? extra.images : undefined
+          audit.logInbound({
+            channel: ch.id,
+            chatId,
+            text,
+            sessionId: store.get(chatId),
+            imageCount: images?.length ?? 0,
+          })
           // 斜杠命令交给命令层（工作区切换 / 会话管理），不再散发消息
           if (isCommand(text)) {
             await handleCommand({ chatId, text, send: (c, t) => ch.sendText(c, t) })
@@ -514,9 +521,10 @@ export async function startBridge({
           // `since` 游标，否则每轮都会把历史所有 text_delta 当成新回复重发一遍
           // （表现为回复超长、被切多条、触发 iLink 限流，且用户收到重复的历史内容）。
           let before
+          const promptOpts = images ? { images } : undefined
           try {
             before = await client.events(sessionId)
-            await client.prompt(sessionId, text)
+            await client.prompt(sessionId, text, promptOpts)
           } catch (err) {
             if (!hadExistingSession || !isSessionNotFoundError(err)) throw err
             // 失效会话自动重建（最多重试一次，避免死循环）
@@ -526,7 +534,7 @@ export async function startBridge({
             sessionId = created.sessionId
             await ch.sendText(chatId, `（原会话已失效，已自动新建 ${sessionId}｜工作区 ${created.cwd}）`)
             before = await client.events(sessionId)
-            await client.prompt(sessionId, text)
+            await client.prompt(sessionId, text, promptOpts)
           }
           const { terminal } = await runTurn(sessionId, chatId, (c, t) => ch.sendText(c, t), before, {
             ask: (c, q) => ch.askQuestion(c, q),

@@ -602,3 +602,55 @@ test('createTurnRunner：累积快照中服务端原地合并折叠 text_delta �
   assert.equal(r.terminal, 'turn_complete')
   assert.deepEqual(sent, ['你好！我在。天枢聊天桥就绪'])
 })
+
+test('startBridge：入站 extra.images 透传给 client.prompt，且审计仅记 imageCount 不落 base64', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'sb-img-'))
+  const lockPath = join(dir, 'bridge.lock')
+  let handler = null
+  const fakeChannel = {
+    id: 'ilink',
+    setHandler(fn) { handler = fn },
+    async start() {},
+    async stop() {},
+    async sendText() {},
+    async askQuestion() { return 'reject' },
+  }
+  const promptCalls = []
+  const fakeClient = {
+    async createSession() { return 's-img-1' },
+    async events() { return [{ seq: 1, type: 'turn_complete', data: { isFinal: true } }] },
+    async prompt(sid, text, opts) {
+      promptCalls.push({ sid, text, opts })
+    },
+  }
+  const cfg = {
+    stateDir: dir,
+    serve: { baseUrl: 'http://127.0.0.1:1', token: 't', cwd: dir, model: 'm' },
+    channels: {},
+    progress: { enabled: false },
+  }
+  const secretImg = 'data:image/png;base64,SECRET_BASE64_DATA_DO_NOT_LOG'
+  try {
+    const h = await startBridge({
+      config: cfg,
+      singleInstance: true,
+      lockPath,
+      client: fakeClient,
+      registry: { all: () => [fakeChannel] },
+      sleep: async () => {},
+    })
+    assert.equal(h.ok, true)
+    await handler('u-img', '请查看图片', { images: [secretImg] })
+    assert.equal(promptCalls.length, 1)
+    assert.deepEqual(promptCalls[0], {
+      sid: 's-img-1',
+      text: '请查看图片',
+      opts: { images: [secretImg] },
+    })
+    const auditRaw = readFileSync(join(dir, 'audit.jsonl'), 'utf8')
+    const inbound = auditRaw.trim().split('\n').map((l) => JSON.parse(l)).find((r) => r.event === 'inbound')
+    assert.equal(inbound.imageCount, 1)
+    assert.equal(auditRaw.includes('SECRET_BASE64_DATA_DO_NOT_LOG'), false, '审计日志绝不能落 base64')
+    h.stop()
+  } finally { rmSync(dir, { recursive: true, force: true }) }
+})

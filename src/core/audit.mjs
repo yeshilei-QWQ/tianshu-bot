@@ -33,16 +33,20 @@ export function createAuditLogger(filePath, { now = Date.now, maxPreview = 80, o
 
   return {
     write,
-    logInbound({ channel, chatId, text, sessionId } = {}) {
+    logInbound({ channel, chatId, text, sessionId, imageCount } = {}) {
       const str = String(text ?? '')
-      write({
+      const entry = {
         event: 'inbound',
         channel,
         chatId: maskId(chatId),
         sessionId,
         textLen: str.length,
         preview: makePreview(str, maxPreview),
-      })
+      }
+      if (typeof imageCount === 'number' && imageCount > 0) {
+        entry.imageCount = imageCount
+      }
+      write(entry)
     },
     logApproval({ channel, chatId, sessionId, requestId, toolName, decision, reason } = {}) {
       // 显式白名单字段：绝不记录工具参数明文 input 等未声明字段

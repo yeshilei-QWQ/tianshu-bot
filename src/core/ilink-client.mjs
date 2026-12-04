@@ -245,6 +245,60 @@ export function decryptAesEcb(ciphertext, key) {
   return Buffer.concat([decipher.update(ciphertext), decipher.final()])
 }
 
+/** 对齐天枢 POST /sessions/:id/prompt 的单张图片上限（10 MiB）。 */
+export const MAX_IMAGE_BYTES = 10 * 1024 * 1024
+
+/** 基于魔数识别常见图片 MIME（png/jpeg/gif/webp），无法识别返回 null。 */
+export function detectImageMime(buf) {
+  if (!buf) return null
+  const b = Buffer.isBuffer(buf) ? buf : Buffer.from(buf)
+  if (b.length >= 4 && b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47) return 'image/png'
+  if (b.length >= 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return 'image/jpeg'
+  if (b.length >= 4 && b[0] === 0x47 && b[1] === 0x49 && b[2] === 0x46 && b[3] === 0x38) return 'image/gif'
+  if (
+    b.length >= 12 &&
+    b.subarray(0, 4).toString('ascii') === 'RIFF' &&
+    b.subarray(8, 12).toString('ascii') === 'WEBP'
+  ) {
+    return 'image/webp'
+  }
+  return null
+}
+
+/** 从微信 CDN 下载图片并在需要时用 AES-128-ECB 解密，返回 { mime, bytes, dataUrl }。 */
+export async function downloadMediaImage(
+  image,
+  { fetchImpl = fetch, timeoutMs = 30_000, maxBytes = MAX_IMAGE_BYTES } = {},
+) {
+  const url = image?.full_url
+    || (image?.encrypt_query_param
+      ? `${CDN_BASE_URL}/download?encrypted_query_param=${encodeURIComponent(image.encrypt_query_param)}`
+      : '')
+  if (!url) throw new Error('缺少图片下载参数（full_url / encrypt_query_param）')
+
+  const res = await fetchImpl(url, { signal: AbortSignal.timeout(timeoutMs) })
+  if (!res.ok) throw new Error(`图片下载失败：HTTP ${res.status}`)
+
+  const rawBuf = Buffer.from(await res.arrayBuffer())
+  if (rawBuf.length > maxBytes) {
+    throw new Error(`图片体积超限（${rawBuf.length} > ${maxBytes} 字节）`)
+  }
+
+  const plainBuf = image?.aesKey ? decryptAesEcb(rawBuf, parseAesKey(image.aesKey)) : rawBuf
+  if (plainBuf.length > maxBytes) {
+    throw new Error(`图片体积超限（${plainBuf.length} > ${maxBytes} 字节）`)
+  }
+
+  const mime = detectImageMime(plainBuf)
+  if (!mime) throw new Error('不支持的图片格式（仅支持 png/jpeg/gif/webp）')
+
+  return {
+    mime,
+    bytes: plainBuf.length,
+    dataUrl: `data:${mime};base64,${plainBuf.toString('base64')}`,
+  }
+}
+
 /** getupdates 响应 → 轻量入站消息列表（文本/语音转写/图片元信息）。 */
 export function normalizeInboundMessages(resp) {
   const out = []

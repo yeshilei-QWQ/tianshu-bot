@@ -81,11 +81,12 @@ test('单次发送失败不断链，后续仍能发', async () => {
   assert.equal(calls.length, 2)
 })
 
-test('非文本消息（image / nonTextTypes）触发不支持提示并带上本次 contextToken（P1-3）', async () => {
+test('图片消息下载解密后触发 handler 并透传 extra.images，其他非文本消息回复暂不支持（P1-3）', async () => {
   const sent = []
+  const received = []
   const inboundBatches = [
     [
-      { from: 'u1', image: { url: 'https://img/1.png' }, contextToken: 'CTX-IMG-1' },
+      { from: 'u1', image: { full_url: 'https://img/1.png' }, contextToken: 'CTX-IMG-1' },
       { from: 'u2', nonTextTypes: ['file'], contextToken: 'CTX-FILE-2' },
     ],
   ]
@@ -101,6 +102,10 @@ test('非文本消息（image / nonTextTypes）触发不支持提示并带上本
     normalizeInboundMessages(resp) {
       return resp?.get_updates_buf ? inboundBatches.shift() ?? [] : []
     },
+    async downloadMediaImage(img) {
+      assert.equal(img.full_url, 'https://img/1.png')
+      return { mime: 'image/png', bytes: 8, dataUrl: 'data:image/png;base64,AAAA' }
+    },
     async sendMessage(args) {
       sent.push(args)
       return { ret: 0 }
@@ -109,17 +114,59 @@ test('非文本消息（image / nonTextTypes）触发不支持提示并带上本
   const creds = { loadCredentials: () => ({ bot_token: 'T', baseurl: 'https://x' }), loadBuf: () => '', saveBuf: () => {} }
   ch = new IlinkChannel({ client, creds, botAgent: 'test', sendIntervalMs: 1, allowedUsers: ['u1', 'u2'] })
   ch.cred = creds.loadCredentials()
+  ch.setHandler((from, text, extra) => received.push({ from, text, extra }))
   await ch._pollLoop()
-  // _pollLoop 中的 sendText 是异步触发的，等发送队列排空
   await ch.sendQueue
 
-  assert.equal(sent.length, 2)
+  assert.equal(received.length, 1)
+  assert.equal(received[0].from, 'u1')
+  assert.equal(received[0].text, '请查看用户发送的图片')
+  assert.deepEqual(received[0].extra, { images: ['data:image/png;base64,AAAA'] })
+  assert.equal(ch.contextTokens.get('u1'), 'CTX-IMG-1')
+
+  assert.equal(sent.length, 1)
+  assert.equal(sent[0].to, 'u2')
+  assert.equal(sent[0].contextToken, 'CTX-FILE-2')
+  assert.match(sent[0].text, /暂不支持该类型非文本消息/)
+})
+
+test('图片下载解密失败时回复错误提示并携带 contextToken', async () => {
+  const sent = []
+  const received = []
+  let polls = 0
+  let ch
+  const client = {
+    async getUpdates() {
+      polls += 1
+      if (polls === 1) return { get_updates_buf: 'buf-1' }
+      await ch.stop()
+      return {}
+    },
+    normalizeInboundMessages(resp) {
+      return resp?.get_updates_buf
+        ? [{ from: 'u1', image: { full_url: 'https://img/bad.png' }, contextToken: 'CTX-BAD-1' }]
+        : []
+    },
+    async downloadMediaImage() {
+      throw new Error('图片体积超限')
+    },
+    async sendMessage(args) {
+      sent.push(args)
+      return { ret: 0 }
+    },
+  }
+  const creds = { loadCredentials: () => ({ bot_token: 'T', baseurl: 'https://x' }), loadBuf: () => '', saveBuf: () => {} }
+  ch = new IlinkChannel({ client, creds, botAgent: 'test', sendIntervalMs: 1, allowedUsers: ['u1'] })
+  ch.cred = creds.loadCredentials()
+  ch.setHandler((from, text, extra) => received.push({ from, text, extra }))
+  await ch._pollLoop()
+  await ch.sendQueue
+
+  assert.equal(received.length, 0)
+  assert.equal(sent.length, 1)
   assert.equal(sent[0].to, 'u1')
-  assert.equal(sent[0].contextToken, 'CTX-IMG-1')
-  assert.match(sent[0].text, /暂不支持图片\/文件消息/)
-  assert.equal(sent[1].to, 'u2')
-  assert.equal(sent[1].contextToken, 'CTX-FILE-2')
-  assert.match(sent[1].text, /暂不支持图片\/文件消息/)
+  assert.equal(sent[0].contextToken, 'CTX-BAD-1')
+  assert.match(sent[0].text, /\[桥\] 图片处理失败：图片体积超限/)
 })
 
 test('未授权用户消息被静默拒绝，不回复也不记录 contextToken', async () => {

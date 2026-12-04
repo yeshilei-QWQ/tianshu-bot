@@ -115,11 +115,20 @@ export class IlinkChannel extends Channel {
             continue
           }
           if (m.contextToken) this.contextTokens.set(m.from, m.contextToken)
+          if (m.image) {
+            try {
+              const { dataUrl, mime, bytes } = await this.client.downloadMediaImage(m.image)
+              console.log(`[ilink] 入站图片 from=${maskId(m.from)} mime=${mime} bytes=${bytes}`)
+              this._handleInbound(m, { images: [dataUrl] })
+            } catch (err) {
+              console.warn(`[ilink] 图片处理失败 from=${maskId(m.from)}：${err?.message ?? err}`)
+              this.sendText(m.from, `[桥] 图片处理失败：${err?.message ?? err}`).catch(() => {})
+            }
+            continue
+          }
           if (m.text || m.voiceText) { this._handleInbound(m); continue }
-          // 图片/文件目前不处理，但要明确告知，不能静默丢弃（ISSUES P1-3）：
-          // 用户发了图，agent 一无所知、也没提示，只会以为桥坏了。
-          if (m.image || (Array.isArray(m.nonTextTypes) && m.nonTextTypes.length > 0)) {
-            this.sendText(m.from, '[桥] 暂不支持图片/文件消息，目前只接收文字与语音转写。').catch(() => {})
+          if (Array.isArray(m.nonTextTypes) && m.nonTextTypes.length > 0) {
+            this.sendText(m.from, '[桥] 暂不支持该类型非文本消息，目前支持文字、语音转写与图片。').catch(() => {})
           }
         }
       } catch (err) {
@@ -132,10 +141,12 @@ export class IlinkChannel extends Channel {
     }
   }
 
-  _handleInbound(m) {
-    const prompt = (m.text || '').trim() + (m.voiceText ? (m.text ? '\n' : '') + m.voiceText.trim() : '')
+  _handleInbound(m, extra) {
+    const rawPrompt = (m.text || '').trim() + (m.voiceText ? (m.text ? '\n' : '') + m.voiceText.trim() : '')
+    const hasImages = Array.isArray(extra?.images) && extra.images.length > 0
+    const prompt = rawPrompt || (hasImages ? '请查看用户发送的图片' : '')
     if (m.contextToken) this.contextTokens.set(m.from, m.contextToken)
-    console.log(`[ilink] 入站 from=${maskId(m.from)} hasCtx=${Boolean(m.contextToken)} textLen=${prompt.length}`)
+    console.log(`[ilink] 入站 from=${maskId(m.from)} hasCtx=${Boolean(m.contextToken)} textLen=${prompt.length}${hasImages ? ` images=${extra.images.length}` : ''}`)
     const pending = this.pendingApproval.get(m.from)
     if (pending) {
       clearTimeout(pending.timer)
@@ -143,7 +154,13 @@ export class IlinkChannel extends Channel {
       pending.resolve(this._parseApproval(prompt))
       return
     }
-    this.onUserMessage(m.from, prompt)
+    if (hasImages) {
+      if (typeof this.emit === 'function') this.emit(m.from, prompt, extra)
+      else this.onUserMessage?.(m.from, prompt, extra)
+    } else {
+      if (typeof this.emit === 'function') this.emit(m.from, prompt)
+      else this.onUserMessage?.(m.from, prompt)
+    }
   }
 
   _parseApproval(text) {

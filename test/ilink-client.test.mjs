@@ -2,9 +2,11 @@
 // 用可注入的 fetch/post 验证 iLink 协议调用（不触网），对齐腾讯官方 ClawBot (iLink)。
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { createCipheriv } from 'node:crypto'
 import {
   fetchQRCode, pollQRStatus, getUpdates, sendMessage,
   normalizeInboundMessages, ILinkError, DEFAULT_BASE_URL,
+  MAX_IMAGE_BYTES, detectImageMime, downloadMediaImage,
 } from '../src/core/ilink-client.mjs'
 
 const BASE = 'https://ilinkai.weixin.qq.com'
@@ -113,4 +115,54 @@ test('getUpdates 短超时 abort 返回空不抛错（长轮询语义）', async
   const resp = await getUpdates({ baseUrl: BASE, token: 'T', buf: 'b', timeoutMs: 8000, fetchImpl })
   assert.equal(resp.ret, 0)
   assert.deepEqual(resp.msgs, [])
+})
+
+test('detectImageMime 识别 PNG / JPEG / GIF / WEBP 与未知格式', () => {
+  assert.equal(detectImageMime(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a])), 'image/png')
+  assert.equal(detectImageMime(Buffer.from([0xff, 0xd8, 0xff, 0xe0])), 'image/jpeg')
+  assert.equal(detectImageMime(Buffer.from('GIF89a')), 'image/gif')
+  assert.equal(detectImageMime(Buffer.from('RIFF\x00\x00\x00\x00WEBP')), 'image/webp')
+  assert.equal(detectImageMime(Buffer.from('hello world')), null)
+  assert.equal(detectImageMime(Buffer.alloc(0)), null)
+})
+
+test('downloadMediaImage 下载 AES-128-ECB 加密 PNG 并解密返回 dataUrl', async () => {
+  const pngPlain = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x01, 0x02])
+  const key = Buffer.from('0123456789abcdef0123456789abcdef', 'hex')
+  const cipher = createCipheriv('aes-128-ecb', key, null)
+  const encrypted = Buffer.concat([cipher.update(pngPlain), cipher.final()])
+
+  const requestedUrls = []
+  const fetchImpl = async (url) => {
+    requestedUrls.push(url)
+    return { ok: true, status: 200, arrayBuffer: async () => encrypted }
+  }
+
+  const res = await downloadMediaImage(
+    { encrypt_query_param: 'eqp+1', aesKey: key.toString('base64') },
+    { fetchImpl },
+  )
+  assert.match(requestedUrls[0], /novac2c\.cdn\.weixin\.qq\.com\/c2c\/download\?encrypted_query_param=eqp%2B1/)
+  assert.equal(res.mime, 'image/png')
+  assert.equal(res.bytes, pngPlain.length)
+  assert.equal(res.dataUrl, `data:image/png;base64,${pngPlain.toString('base64')}`)
+})
+
+test('downloadMediaImage 超过 maxBytes 或非图片格式时拒绝', async () => {
+  assert.equal(MAX_IMAGE_BYTES, 10 * 1024 * 1024)
+  const pngBuf = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+  await assert.rejects(
+    () => downloadMediaImage(
+      { full_url: 'https://cdn.example/img' },
+      { maxBytes: 4, fetchImpl: async () => ({ ok: true, status: 200, arrayBuffer: async () => pngBuf }) },
+    ),
+    /体积超限/,
+  )
+  await assert.rejects(
+    () => downloadMediaImage(
+      { full_url: 'https://cdn.example/notimg' },
+      { fetchImpl: async () => ({ ok: true, status: 200, arrayBuffer: async () => Buffer.from('plain text') }) },
+    ),
+    /不支持的图片格式/,
+  )
 })
