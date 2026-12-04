@@ -868,10 +868,10 @@ node -e "const l=require('fs').readFileSync('.state/chat-sessions.jsonl','utf8')
 
 | 组 | 条目 | 说明 |
 | --- | --- | --- |
-| P1 | P1-2 | 通道启动失败应回落工具模式（`plugin\tpi\index.mjs` 的 catch 只置 `mode='idle'`） |
-| P1 | P1-5 | 失效会话自动重建（`bridge.mjs` 建会话处，识别「会话不存在」并清映射重建一次） |
-| P1 | P1-6 | 锁文件 pid 复用误判（`acquireLock` 只比 pid；建议加启动时刻或 mtime 判据） |
-| P1 | P1-9 | 审计日志 `audit.jsonl`（入站/审批决定/出站摘要） |
+| P1 | P1-2 | ~~通道启动失败应回落工具模式（`plugin\tpi\index.mjs` 的 catch 只置 `mode='idle'`）~~ **已于 2026-12-04 修复**（commit `9ae3ee6`，见文末第十一节） |
+| P1 | P1-5 | ~~失效会话自动重建（`bridge.mjs` 建会话处，识别「会话不存在」并清映射重建一次）~~ **已于 2026-12-04 修复**（commit `9ae3ee6`，见文末第十一节） |
+| P1 | P1-6 | ~~锁文件 pid 复用误判（`acquireLock` 只比 pid；建议加启动时刻或 mtime 判据）~~ **已于 2026-12-04 修复**（commit `9ae3ee6`，见文末第十一节） |
+| P1 | P1-9 | ~~审计日志 `audit.jsonl`（入站/审批决定/出站摘要）~~ **已于 2026-12-04 修复**（commit `9ae3ee6`，见文末第十一节） |
 | P2 | P2-1..P2-7 | 轮询退化、发送限流粒度、重试退避、首字延迟、会话表压缩、常量可配、409 退避 |
 | P3 | P3-1..P3-5 | 注释漂移、单例锁为何两处加锁的说明、`boundCredentials` 静默吞错、`engines` 补 Node 版本 |
 
@@ -913,3 +913,11 @@ node -e "const l=require('fs').readFileSync('.state/chat-sessions.jsonl','utf8')
 - **验证与发行包**：
   - 全量 `node --test` **245/245** 通过（0 fail，0 skipped），`node src/smoke.mjs --dry` 通过；
   - `1.0.1` 发行包已按 `source_commit=85eafb2` 重打（27 个文件，已纳入 `src/core/mask.mjs`），四项发布校验全绿（`check:release` / `check-zip.ps1` / `verify-plugin.mjs` 均通过）；仍未上传，本地新提交待确认后 push。
+
+### 十一、2026-12-04 续之三 —— 剩余四条 P1 修复（P1-2 / P1-5 / P1-6 / P1-9）
+
+- **P1-2**：`plugin/tpi/index.mjs` 与 `plugin/index.js` 的 `startBridge` 单独 `try/catch`，失败时不释放锁并自动回落 `toolset` 模式；
+- **P1-5**：`src/bridge.mjs` 新增 `isSessionNotFoundError`，复用失效会话时清映射并自动重建一次；
+- **P1-6**：`acquireLock`/`releaseLock` 升级为 JSON 锁格式（兼容旧纯数字锁），支持 `getProcessStartTime` 判别 pid 复用并接管；
+- **P1-9**：新建 `src/core/audit.mjs` 并接入 `src/bridge.mjs` / `src/approval-flow.mjs`，入站/审批/出站摘要写入 `audit.jsonl`（`chatId` 掩码、正文截断、不落审批参数明文、写失败不抛错）；
+- **验证**：全量 `node --test` **254/254** 通过，`node src/smoke.mjs --dry` 通过；commit `9ae3ee6`（本地待 push）；发行包待决定是覆盖重打未上传的 `1.0.1` 还是升版 `1.0.2`。
