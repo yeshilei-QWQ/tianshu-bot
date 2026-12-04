@@ -158,3 +158,46 @@ test('未授权用户消息被静默拒绝，不回复也不记录 contextToken'
   assert.equal(userMsgs.length, 0)
   assert.equal(ch.contextTokens.has('stranger'), false)
 })
+
+test('_pollLoop 异常指数退避，并在任意一次成功后复位（P2-3）', async () => {
+  const delays = []
+  let calls = 0
+  let ch
+  const client = {
+    async getUpdates() {
+      calls += 1
+      if (calls <= 3) throw new Error(`net-${calls}`)
+      if (calls === 4) return { get_updates_buf: 'ok-1', msgs: [] }
+      if (calls <= 6) throw new Error(`net-${calls}`)
+      await ch.stop()
+      return {}
+    },
+    normalizeInboundMessages: () => [],
+  }
+  const creds = { loadCredentials: () => ({ bot_token: 'T', baseurl: 'https://x' }), loadBuf: () => '', saveBuf: () => {} }
+  ch = new IlinkChannel({
+    client,
+    creds,
+    botAgent: 'test',
+    pollRetryBaseMs: 100,
+    pollRetryMaxMs: 350,
+    sleep: async (ms) => { delays.push(ms) },
+  })
+  ch.cred = creds.loadCredentials()
+  await ch._pollLoop()
+
+  // 前 3 次失败：100 → 200 → 350（封顶）；第 4 次成功后复位；第 5、6 次失败：100 → 200
+  assert.deepEqual(delays, [100, 200, 350, 100, 200])
+})
+
+test('askQuestion 支持可配 approvalTimeoutMs 并超时 fail-closed（P2-6）', async () => {
+  const { ch, calls } = makeChannel({ interval: 1 })
+  ch.approvalTimeoutMs = 25
+  const t0 = Date.now()
+  const decision = await ch.askQuestion('u1', '确认执行？')
+  const dt = Date.now() - t0
+  assert.equal(decision, 'reject')
+  assert.equal(calls.length, 1)
+  assert.equal(ch.pendingApproval.has('u1'), false)
+  assert.ok(dt < 500, `应在可配超时内返回（实际 ${dt}ms）`)
+})

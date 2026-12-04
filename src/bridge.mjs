@@ -40,6 +40,7 @@ export const DEFAULT_CONFIG_FILE = join(ROOT, 'config.local.json')
 
 export const TURN_TIMEOUT_MS = 5 * 60_000
 export const POLL_MS = 700
+export const INITIAL_POLL_MS = 250
 // 一轮回复收集完再发，而不是逐 text_delta 发：微信侧短时间收到十几条碎片会触发限流
 // （实测 sendmessage ret=-2 prepare failed）。超长回复按 CHUNK_CHARS 切分；
 // 发送节奏由各通道自己把控（IlinkChannel 有 ≥2s 的最小间隔调速队列）。
@@ -218,17 +219,44 @@ export function isSessionNotFoundError(err) {
  * 造 `runTurn`。抽成工厂是为了**可测**：注入 fake client 与假时钟就能锁住
  * 终态判定 / 静默判定 / 进度节流这些易碎行为（它们此前只靠端到端验证）。
  *
- * 返回的 runTurn(sessionId, chatId, sendText, since, { ask }) →
+ * 注：`startBridge` 默认 `policy = 'ask'`（fail-closed）；此处默认 `'skip'`
+ * 仅便于无交互夹具单测。
+ *
+ * 返回的 runTurn(sessionId, chatId, sendText, since, { ask, terminalTimeoutMs }) →
  *   { terminal, lastEmittedAt }
  */
-export function createTurnRunner({ client, policy = 'skip', progressCfg = {}, now = Date.now, sleep, audit, channel } = {}) {
+export function createTurnRunner({
+  client,
+  policy = 'skip',
+  progressCfg = {},
+  pollMs = POLL_MS,
+  initialPollMs = INITIAL_POLL_MS,
+  chunkChars = CHUNK_CHARS,
+  terminalTimeoutMs: defaultTerminalTimeoutMs = TURN_TIMEOUT_MS,
+  now = Date.now,
+  sleep,
+  audit,
+  channel,
+} = {}) {
   const progressEnabled = progressCfg.enabled !== false
   const nap = sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)))
+  const eventKey = (e) => (
+    e.seq != null
+      ? String(e.seq)
+      : (e.ts != null ? `${e.ts}:${e.type ?? ''}` : JSON.stringify(e))
+  )
 
-  return async function runTurn(sessionId, chatId, sendText, since, { ask, terminalTimeoutMs = TURN_TIMEOUT_MS } = {}) {
-    const seen = new Set(since ? since.map((e) => e.seq ?? e.ts ?? JSON.stringify(e)) : [])
+  return async function runTurn(
+    sessionId,
+    chatId,
+    sendText,
+    since,
+    { ask, terminalTimeoutMs = defaultTerminalTimeoutMs } = {},
+  ) {
+    const seen = new Set(since ? since.map(eventKey) : [])
     const deadline = now() + terminalTimeoutMs
     let lastEmittedAt = now()
+    let currentPollMs = Math.min(initialPollMs, pollMs)
     let buffer = '' // 累积本轮的 text_delta，避免逐片发消息触发 IM 限流
     const pendingTools = new Set() // 已 tool_use、尚未 tool_result 的工具调用
     // 进度跟踪器按轮新建：计时从这一轮开始，不跨轮累积。
@@ -244,7 +272,7 @@ export function createTurnRunner({ client, policy = 'skip', progressCfg = {}, no
       const full = buffer
       buffer = ''
       if (!full.trim()) return
-      const pieces = chunkText(full, CHUNK_CHARS)
+      const pieces = chunkText(full, chunkChars)
       for (const piece of pieces) {
         await sendText(chatId, piece)
       }
@@ -260,10 +288,16 @@ export function createTurnRunner({ client, policy = 'skip', progressCfg = {}, no
 
     while (now() < deadline) {
       const events = await client.events(sessionId)
-      const fresh = events.filter((e) => !seen.has(e.seq ?? e.ts ?? JSON.stringify(e)))
-      for (const e of fresh) seen.add(e.seq ?? e.ts ?? JSON.stringify(e))
+      const fresh = events.filter((e) => !seen.has(eventKey(e)))
+      for (const e of fresh) seen.add(eventKey(e))
       // 收到任何事件都说明流还活着（不只是 text_delta）——工具调用本身就是活动信号。
-      if (fresh.length > 0) lastEmittedAt = now()
+      // 有新事件时切回 initialPollMs 快速轮询以降低首字延迟；空轮询逐步退避到 pollMs。
+      if (fresh.length > 0) {
+        lastEmittedAt = now()
+        currentPollMs = Math.min(initialPollMs, pollMs)
+      } else {
+        currentPollMs = Math.min(pollMs, currentPollMs * 2)
+      }
       for (const e of fresh) {
         // 工具配对：tool_use 记入、tool_result 销账。有未销账的工具时即使长时间无事件
         // 也不能判静默——那是工具正在跑（长命令期间 serve 本就不发事件）。
@@ -308,7 +342,7 @@ export function createTurnRunner({ client, policy = 'skip', progressCfg = {}, no
         await flush('silent-timeout')
         return { terminal: 'silent-timeout', lastEmittedAt }
       }
-      await nap(POLL_MS)
+      await nap(currentPollMs)
     }
     await flush('timeout')
     return { terminal: 'timeout', lastEmittedAt }
@@ -324,12 +358,19 @@ export function buildRegistry(config, { ilinkCreds, botAgent = 'Tianshu Weixin C
     cli: () => new CliChannel(),
     acp: () => new AcpChannel(),
     qq: () => new QqChannel(),
-    ilink: () => new IlinkChannel({
-      creds: ilinkCreds,
-      botAgent,
-      // 白名单从配置透传；缺省空数组 = 全拒（fail-closed，ISSUES P0-2）
-      allowedUsers: config.channels?.ilink?.allowedUsers ?? [],
-    }),
+    ilink: () => {
+      const ilinkCfg = config.channels?.ilink ?? {}
+      return new IlinkChannel({
+        creds: ilinkCreds,
+        botAgent,
+        // 白名单从配置透传；缺省空数组 = 全拒（fail-closed，ISSUES P0-2）
+        allowedUsers: ilinkCfg.allowedUsers ?? [],
+        ...(ilinkCfg.sendIntervalMs != null ? { sendIntervalMs: ilinkCfg.sendIntervalMs } : {}),
+        ...(ilinkCfg.approvalTimeoutMs != null ? { approvalTimeoutMs: ilinkCfg.approvalTimeoutMs } : {}),
+        ...(ilinkCfg.pollRetryBaseMs != null ? { pollRetryBaseMs: ilinkCfg.pollRetryBaseMs } : {}),
+        ...(ilinkCfg.pollRetryMaxMs != null ? { pollRetryMaxMs: ilinkCfg.pollRetryMaxMs } : {}),
+      })
+    },
   }
   for (const [id, factory] of Object.entries(factories)) {
     if (config.channels?.[id]?.enabled) registry.register(factory())
@@ -402,11 +443,16 @@ export async function startBridge({
       serverCfg: { model: config.serve.model, approvalMode },
     })
 
+    const turnCfg = config.turn ?? {}
     for (const ch of registry.all()) {
       const runTurn = createTurnRunner({
         client,
         policy,
         progressCfg: config.progress ?? {},
+        pollMs: turnCfg.pollMs,
+        initialPollMs: turnCfg.initialPollMs,
+        chunkChars: turnCfg.chunkChars,
+        terminalTimeoutMs: turnCfg.terminalTimeoutMs,
         now,
         sleep,
         audit,

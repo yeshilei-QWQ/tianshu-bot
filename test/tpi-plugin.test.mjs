@@ -252,6 +252,38 @@ test('startBridge 抛错时回落工具模式（不释放锁、不退成 idle）
   }
 })
 
+test('boundCredentials 读凭据抛错时不抛出异常，而是记录到 state.errors', async () => {
+  let calls = 0
+  mod.__setDeps({
+    createIlinkStore: () => ({
+      loadCredentials: () => {
+        calls += 1
+        if (calls === 1) return null
+        throw new Error('凭据文件损坏')
+      },
+    }),
+  })
+
+  try {
+    const contribution = mod.default.activate({ log: { debug() {}, warn() {} } })
+    assert.ok(await waitFor(() => mod.__state().mode === 'unbound'))
+
+    const status = contribution.tools.find((t) => t.name === 'wechat_status')
+    const result = await status.execute({ args: {} })
+    assert.match(result.content, /最近错误：凭据文件损坏/)
+    assert.ok(mod.__state().errors.some((e) => e.message.includes('凭据文件损坏')))
+
+    contribution.dispose()
+  } finally {
+    mod.__setDeps()
+  }
+})
+
+test('package.json 声明了 engines.node >=20.0.0', () => {
+  const pkg = JSON.parse(readFileSync(join(repoRoot, 'package.json'), 'utf8'))
+  assert.equal(pkg.engines?.node, '>=20.0.0')
+})
+
 test('清理', () => {
   cleanup()
 })

@@ -99,6 +99,8 @@ async function bootstrap() {
   }
 
   // 与完整桥共用同一把锁——iLink 游标是共享文件，多消费者会重复消费。
+  // 独立 CLI 形态由 startBridge 内部加锁，而插件必须在读凭据/判 unbound 前提前抢锁，
+  // 因此后续传 singleInstance: false 给 startBridge 避免二次加锁，并由插件统一释放。
   const lockPath = join(absFromRoot(config.stateDir ?? './.state'), 'bridge.lock')
   const got = acquireLock(lockPath)
   if (!got.ok) {
@@ -127,6 +129,7 @@ async function bootstrap() {
     }
 
     // 先试完整桥（连宿主自己的 serve → 会话是原生会话，看不到"外部会话"问题）。
+    // singleInstance: false 表示复用插件前面已抢到的单例锁，由插件统一释放。
     // startBridge 抛错（例如通道启动失败）时不应释放锁或退成 idle，而应回落工具模式。
     let handle
     try {
@@ -180,7 +183,8 @@ function lastInboundFrom() {
 function boundCredentials() {
   try {
     return state.creds?.loadCredentials() ?? null
-  } catch {
+  } catch (err) {
+    noteError(err)
     return null
   }
 }

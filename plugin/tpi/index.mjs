@@ -146,6 +146,9 @@ async function bootstrap(token) {
 
   // 与独立进程形态共用同一把锁：iLink 游标是共享文件，多消费者会重复消费、
   // 重复回消息。抢不到就静默让位——这是正常结果，不是错误。
+  // 为什么插件在读凭据/判 unbound 前就提前加锁（而不是交给 startBridge）：
+  // 独立 CLI 形态由 startBridge 内部加锁，而插件必须先占锁再读凭据/起工具模式轮询；
+  // 传 singleInstance: false 给 startBridge 避免二次加锁，并由插件在 shutdown/失败时统一释放。
   if (!alive()) return
   const got = acquireLock(lockPath)
   if (!alive()) {
@@ -176,6 +179,7 @@ async function bootstrap(token) {
     }
 
     // 先试完整桥：连宿主自己的 serve → 会话是原生会话。
+    // singleInstance: false 表示复用插件前面已抢到的单例锁，由插件统一释放。
     // startBridge 抛错（例如通道启动失败）时不应释放锁或退成 idle，而应回落工具模式。
     let handle
     try {
@@ -261,7 +265,8 @@ function shutdown() {
 function boundCredentials() {
   try {
     return state.creds?.loadCredentials() ?? null
-  } catch {
+  } catch (err) {
+    noteError(err)
     return null
   }
 }

@@ -218,7 +218,7 @@ test('createTurnRunner：长任务按节流发进度', async () => {
   // 先用「心跳」事件把时间推过阈值——不能给空数组：空转会让静默判定提前收尾。
   // 心跳必须带唯一 seq：runTurn 用 JSON.stringify 去重，同形事件第二轮到就被滤掉了
   // （真实事件都带 seq，所以这只是夹具要求）。
-  const beats = Array.from({ length: 45 }, (_, i) => [{ type: 'status', seq: 1000 + i, data: {} }])
+  const beats = Array.from({ length: 90 }, (_, i) => [{ type: 'status', seq: 1000 + i, data: {} }])
   const script = [...beats, [toolUse('c1'), turn(false)], [toolResult('c1'), turn(true)]]
   const client = scriptedClient(script)
   const run = createTurnRunner({
@@ -538,4 +538,49 @@ test('createTurnRunner：审批结束与 flush 出站时写入审计日志', asy
     assert.equal(lines[1].terminal, 'turn_complete')
     assert.equal(lines[1].preview, '执行完成')
   } finally { rmSync(dir, { recursive: true, force: true }) }
+})
+
+/* ------------------------------ P2-1 / P2-4 / P2-6 ------------------------------ */
+
+test('createTurnRunner：无 seq 但同毫秒不同 type 事件不被误去重（P2-1）', async () => {
+  const clock = fakeClock()
+  const ts = 1700000000123
+  const client = scriptedClient([[
+    { ts, type: 'text_delta', data: { text: '同毫秒文本' } },
+    { ts, type: 'turn_complete', data: { isFinal: true } },
+  ]])
+  const run = createTurnRunner({ client, progressCfg: { enabled: false }, now: clock.now, sleep: clock.sleep })
+  const { sent, send } = collector()
+  const r = await run('s1', 'chat1', send, [])
+  assert.equal(r.terminal, 'turn_complete')
+  assert.deepEqual(sent, ['同毫秒文本'])
+})
+
+test('createTurnRunner：空轮询从 initialPollMs 指数退避到 pollMs，且支持 chunkChars 可配（P2-4/P2-6）', async () => {
+  const clock = fakeClock()
+  const delays = []
+  const sleep = async (ms) => {
+    delays.push(ms)
+    await clock.sleep(ms)
+  }
+  const client = scriptedClient([
+    [],
+    [],
+    [],
+    [text('abcdef'), turn(true)],
+  ])
+  const run = createTurnRunner({
+    client,
+    progressCfg: { enabled: false },
+    initialPollMs: 100,
+    pollMs: 350,
+    chunkChars: 3,
+    now: clock.now,
+    sleep,
+  })
+  const { sent, send } = collector()
+  const r = await run('s1', 'chat1', send, [])
+  assert.equal(r.terminal, 'turn_complete')
+  assert.deepEqual(delays, [200, 350, 350], '空轮询从 100 退避到 200 再封顶 350')
+  assert.deepEqual(sent, ['abc', 'def'], '按可配 chunkChars=3 分片')
 })

@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "description": "Tianshu chat bridge: IM channels (WeChat ClawBot/iLink, QQ) to rivet serve",
-  "engines": { "node": ">=20" },
+  "engines": { "node": ">=20.0.0" },
   "scripts": {
     "start": "node src/main.mjs --config config.local.json",
     "smoke": "node src/smoke.mjs --config config.local.json",

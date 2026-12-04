@@ -188,3 +188,29 @@ test('P0-3：请求超时错误不被误判为 409 重试', async () => {
   assert.equal(attempts, 1, '超时不应按 409 重试')
   assert.equal(waited, 0, '超时不应触发 onWait')
 })
+
+test('P2-7：409 繁忙时按指数退避重试并封顶 retryMaxMs', async () => {
+  let attempts = 0
+  const waits = []
+  const fetchImpl = async () => {
+    attempts += 1
+    if (attempts <= 3) {
+      return {
+        ok: false,
+        status: 409,
+        text: async () => JSON.stringify({ error: 'Session is already running' }),
+      }
+    }
+    return { ok: true, status: 200, text: async () => JSON.stringify({ ok: true }) }
+  }
+  const client = new TianshuClient({ baseUrl: BASE, token: 'T', fetchImpl })
+  const res = await client.prompt('s1', 'hi', {
+    retryBaseMs: 5,
+    retryMaxMs: 12,
+    maxWaitMs: 5000,
+    onWait: (info) => waits.push(info.delayMs),
+  })
+  assert.deepEqual(res, { ok: true })
+  assert.equal(attempts, 4)
+  assert.deepEqual(waits, [5, 10, 12])
+})

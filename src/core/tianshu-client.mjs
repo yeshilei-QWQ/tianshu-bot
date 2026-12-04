@@ -61,18 +61,22 @@ export class TianshuClient {
    * 发一轮 prompt。同一会话不允许并发跑两轮——上一轮还没收尾时 serve 返 409
    * （实测一轮约数秒，视任务而定）。此前把这个 409 直接抛给用户（「Session is
    * already running」），体验上就是"发得快就报错"；这里改为**等上一轮收尾后
-   * 重试**，maxWaitMs 兜底——超时仍照旧抛出，不吞错。
+   * 指数退避重试**，maxWaitMs 兜底——超时仍照旧抛出，不吞错。
    */
-  async prompt(sessionId, text, { onWait, maxWaitMs = 120_000, waitMs = 1000 } = {}) {
+  async prompt(sessionId, text, { onWait, maxWaitMs = 120_000, retryBaseMs, retryMaxMs = 5000, waitMs } = {}) {
+    const baseMs = retryBaseMs ?? waitMs ?? 1000
     const deadline = Date.now() + maxWaitMs
+    let attempt = 0
     for (;;) {
       try {
         return await this.#req('POST', `/sessions/${sessionId}/prompt`, { prompt: text }, { timeoutMs: PROMPT_TIMEOUT_MS })
       } catch (err) {
         const busy = /→ 409:/.test(String(err?.message ?? ''))
         if (!busy || Date.now() >= deadline) throw err
-        onWait?.()
-        await new Promise((r) => setTimeout(r, waitMs))
+        const delayMs = Math.min(retryMaxMs, baseMs * (2 ** attempt))
+        attempt += 1
+        onWait?.({ attempt, delayMs })
+        await new Promise((r) => setTimeout(r, delayMs))
       }
     }
   }

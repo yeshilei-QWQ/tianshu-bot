@@ -82,3 +82,35 @@ test('追加写：每次变更一行，后者覆盖前者', () => {
   assert.equal(lines.length, 2)
   assert.equal(new ChatSessionStore(f).get('u1'), 's2')
 })
+
+test('compact：清理历史覆盖行与 tombstone，仅保留最新有效记录（P2-5）', () => {
+  const f = tmpFile()
+  const s = new ChatSessionStore(f)
+  s.set('u1', 's1')
+  s.set('u1', 's2')
+  s.setCwd('u1', '/proj-a')
+  s.set('u2', 's-del')
+  s.delete('u2')
+  assert.equal(readFileSync(f, 'utf8').trim().split('\n').length, 5)
+
+  s.compact()
+  const lines = readFileSync(f, 'utf8').trim().split('\n')
+  assert.equal(lines.length, 1, '压缩后仅留 u1 一条有效记录')
+  const reloaded = new ChatSessionStore(f)
+  assert.equal(reloaded.get('u1'), 's2')
+  assert.equal(reloaded.getCwd('u1'), '/proj-a')
+  assert.equal(reloaded.get('u2'), undefined)
+})
+
+test('compactThreshold：追加行数达阈值时自动压缩（P2-5）', () => {
+  const f = tmpFile()
+  const s = new ChatSessionStore(f, { compactThreshold: 4 })
+  s.set('u1', 's1')
+  s.set('u1', 's2')
+  s.set('u1', 's3')
+  assert.equal(readFileSync(f, 'utf8').trim().split('\n').length, 3)
+  s.set('u1', 's4') // 第 4 次触发自动 compact
+  const lines = readFileSync(f, 'utf8').trim().split('\n')
+  assert.equal(lines.length, 1)
+  assert.equal(new ChatSessionStore(f).get('u1'), 's4')
+})

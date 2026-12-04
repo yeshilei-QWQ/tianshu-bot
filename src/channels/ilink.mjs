@@ -1,23 +1,55 @@
 // ilink.mjs — 微信 ClawBot (iLink) 通道
 // 复用 tianshu-bot 的 Channel 抽象：start 长轮询收微信消息 → onUserMessage；
 // sendText 发消息；askQuestion 把审批转成微信问题、等用户回复（approve/reject，超时 fail-closed）。
-// 每个微信用户（ilink_user_id = from_user_id）对应一个聊天会话，ChatSessionStore 由 main.mjs 负责。
+// 每个微信用户（ilink_user_id = from_user_id）对应一个聊天会话，ChatSessionStore 由 bridge.mjs 负责。
 import * as ilink from '../core/ilink-client.mjs'
 import { Channel } from '../core/channels.mjs'
 import { maskId } from '../core/mask.mjs'
 
-// 两条发送之间的最小间隔（毫秒）。iLink 限流很敏感：实测短时间连发会返回
-// ret=-2 errmsg=prepare failed（且退避 30s 也未必恢复）。取值对齐参考实现
-// dsh-clawbot 的 sendIntervalMs=2000。所有发送（回复分块、审批问句）统一走调速队列。
-const SEND_INTERVAL_MS = 2000
+// 两条发送之间的最小间隔（毫秒）。iLink 限流（ret=-2 errmsg=prepare failed，且退避 30s
+// 也未必恢复）按 bot_token 维度触发，因此必须保留 bot 级全局串行发送队列，不能改成并发
+// per-chat 队列；可通过构造参数 sendIntervalMs 灵活调节间隔（P2-2）。
+export const SEND_INTERVAL_MS = 2000
+export const APPROVAL_TIMEOUT_MS = 90_000
+export const POLL_RETRY_BASE_MS = 1000
+export const POLL_RETRY_MAX_MS = 30_000
+
+function defaultSleep(ms, signal) {
+  if (signal?.aborted) return Promise.resolve()
+  return new Promise((resolve) => {
+    const onAbort = () => {
+      clearTimeout(timer)
+      resolve()
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort)
+      resolve()
+    }, ms)
+    signal?.addEventListener('abort', onAbort, { once: true })
+  })
+}
 
 export class IlinkChannel extends Channel {
-  constructor({ client = ilink, creds, botAgent, sendIntervalMs = SEND_INTERVAL_MS, allowedUsers = [] }) {
+  constructor({
+    client = ilink,
+    creds,
+    botAgent,
+    sendIntervalMs = SEND_INTERVAL_MS,
+    approvalTimeoutMs = APPROVAL_TIMEOUT_MS,
+    pollRetryBaseMs = POLL_RETRY_BASE_MS,
+    pollRetryMaxMs = POLL_RETRY_MAX_MS,
+    sleep = defaultSleep,
+    allowedUsers = [],
+  }) {
     super('ilink')
     this.client = client
     this.creds = creds
     this.botAgent = botAgent
     this.sendIntervalMs = sendIntervalMs
+    this.approvalTimeoutMs = approvalTimeoutMs
+    this.pollRetryBaseMs = pollRetryBaseMs
+    this.pollRetryMaxMs = pollRetryMaxMs
+    this.sleep = sleep
     // 发送者白名单：空数组 = 拒绝一切（fail-closed）。
     // 微信账号不是身份凭证——谁能给 bot 发消息，谁就能驱动 agent 在本机跑命令。
     // 所以默认必须是「没人被允许」，由用户在 config 里显式填入自己的 chatId。
@@ -64,12 +96,14 @@ export class IlinkChannel extends Channel {
 
   async _pollLoop() {
     let buf = this.creds.loadBuf()
+    let attempt = 0
     while (!this.abort.signal.aborted) {
       try {
         const resp = await this.client.getUpdates({
           baseUrl: this.cred.baseurl, token: this.cred.bot_token,
           buf, botAgent: this.botAgent, signal: this.abort.signal,
         })
+        attempt = 0 // 任意一次长轮询成功立即复位退避计数（P2-3）
         buf = resp.get_updates_buf ?? buf
         this.creds.saveBuf(buf)
         for (const m of this.client.normalizeInboundMessages(resp)) {
@@ -90,8 +124,10 @@ export class IlinkChannel extends Channel {
         }
       } catch (err) {
         if (this.abort.signal.aborted) break
-        console.warn(`[ilink] 长轮询错误：${err?.message ?? err}`)
-        await new Promise((r) => setTimeout(r, 1000))
+        const delay = Math.min(this.pollRetryMaxMs, this.pollRetryBaseMs * 2 ** attempt)
+        attempt += 1
+        console.warn(`[ilink] 长轮询错误（${delay}ms 后重试）：${err?.message ?? err}`)
+        await this.sleep(delay, this.abort.signal)
       }
     }
   }
@@ -148,7 +184,7 @@ export class IlinkChannel extends Channel {
       const timer = setTimeout(() => {
         this.pendingApproval.delete(chatId)
         resolve('reject') // 超时 fail-closed（INV2）
-      }, 90_000)
+      }, this.approvalTimeoutMs)
       this.pendingApproval.set(chatId, { resolve, timer })
     })
   }
