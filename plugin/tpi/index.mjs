@@ -116,6 +116,17 @@ export function resolveIlinkStateDir(config, stateDir) {
   return cfg ? absFromRoot(cfg) : stateDir
 }
 
+const deps = {
+  startBridge,
+  startInboxPoller,
+  createIlinkStore,
+}
+
+/** 测试用：注入替身依赖（生产不调用）。 */
+export function __setDeps(overrides = {}) {
+  Object.assign(deps, { startBridge, startInboxPoller, createIlinkStore }, overrides)
+}
+
 async function bootstrap(token) {
   state.mode = 'starting'
   const configPath = resolveConfigPath()
@@ -152,7 +163,7 @@ async function bootstrap(token) {
   state.lockPath = lockPath
 
   try {
-    const creds = createIlinkStore(resolveIlinkStateDir(config, stateDir))
+    const creds = deps.createIlinkStore(resolveIlinkStateDir(config, stateDir))
     state.creds = creds
 
     // 没绑定就先待命：此时起桥必然失败（IlinkChannel.start 要求 bot_token），
@@ -165,7 +176,18 @@ async function bootstrap(token) {
     }
 
     // 先试完整桥：连宿主自己的 serve → 会话是原生会话。
-    const handle = await startBridge({ config, singleInstance: false, lockPath })
+    // startBridge 抛错（例如通道启动失败）时不应释放锁或退成 idle，而应回落工具模式。
+    let handle
+    try {
+      handle = await deps.startBridge({ config, singleInstance: false, lockPath })
+    } catch (err) {
+      noteError(err)
+      if (!alive()) {
+        releaseLock(lockPath)
+        return
+      }
+      handle = { ok: false, reason: `bridge-error: ${err?.message ?? err}` }
+    }
     if (!alive()) {
       try { handle.stop?.() } catch { /* best-effort */ }
       releaseLock(lockPath)
@@ -179,11 +201,11 @@ async function bootstrap(token) {
       return
     }
 
-    // 没有可用的 serve 目标 → 退化为工具模式。
+    // 没有可用的 serve 目标或桥启动失败 → 退化为工具模式。
     state.reason = handle.reason
     const controller = new AbortController()
     state.abort = controller
-    void startInboxPoller({
+    void deps.startInboxPoller({
       creds,
       buffer: inbox,
       client: ilink,

@@ -223,6 +223,35 @@ test('defaultConfig：安全默认值（无 homedir、ask 审批、空 allowedUs
   assert.deepEqual(cfg.channels?.ilink?.allowedUsers, [])
 })
 
+test('startBridge 抛错时回落工具模式（不释放锁、不退成 idle）', async () => {
+  let pollerArgs = null
+  mod.__setDeps({
+    createIlinkStore: () => ({
+      loadCredentials: () => ({ bot_token: 'tok', baseurl: 'https://ilink.example' }),
+    }),
+    startBridge: async () => {
+      throw new Error('通道启动失败')
+    },
+    startInboxPoller: async (args) => {
+      pollerArgs = args
+    },
+  })
+
+  try {
+    const contribution = mod.default.activate({ log: { debug() {}, warn() {} } })
+    const settled = await waitFor(() => mod.__state().mode === 'toolset')
+    assert.ok(settled, `应回落 toolset，实际状态：${JSON.stringify(mod.__state())}`)
+    assert.equal(mod.__state().reason, 'bridge-error: 通道启动失败')
+    assert.ok(mod.__state().errors.some((e) => e.message.includes('通道启动失败')))
+    assert.equal(existsSync(join(tmp, 'bridge.lock')), true, '回落工具模式时不应释放锁')
+    assert.ok(Array.isArray(pollerArgs?.allowedUsers), '应透传 allowedUsers')
+    assert.equal(typeof pollerArgs?.onReject, 'function', '应透传 onReject')
+    contribution.dispose()
+  } finally {
+    mod.__setDeps()
+  }
+})
+
 test('清理', () => {
   cleanup()
 })

@@ -9,14 +9,17 @@ import { describeApproval } from './approvals.mjs'
  *   INV1 先 sendText 通知用户有审批请求；
  *   INV2 未获用户明确 approve 不予放行；缺省 / 异常 / 通道无 ask → reject（fail-closed）；
  *   INV4 deny 策略不问用户，直接 reject；skip 意外收到审批事件也 fail-closed 为拒绝。
- * @returns 桥最终提交给 serve 的 decision（'approve' | 'reject'）。
+ * @returns 桥最终提交给 serve 的 decision（'approve' | 'reject'），或 detailed=true 时返回 { decision, reason }。
  */
 export async function handleApprovalEvent({
-  event, chatId, policy, client, sessionId, sendText, ask,
+  event, chatId, policy, client, sessionId, sendText, ask, detailed = false,
 }) {
   const data = event.data
   const requestId = data?.requestId
-  if (!requestId) return 'reject' // 无 requestId，无法应答，按 fail-closed 处理
+  if (!requestId) {
+    const reason = 'missing-request-id'
+    return detailed ? { decision: 'reject', reason } : 'reject' // 无 requestId，无法应答，按 fail-closed 处理
+  }
 
   const desc = describeApproval(data)
 
@@ -25,16 +28,28 @@ export async function handleApprovalEvent({
   }
 
   let decision = 'reject'
-  if (policy === 'ask' && typeof ask === 'function') {
-    try {
-      const answer = await ask(chatId, `批准 ${data?.toolName ?? '此工具'} 吗？`)
-      decision = answer === 'approve' ? 'approve' : 'reject'
-    } catch {
-      decision = 'reject' // ask 通道异常 → fail-closed
+  let reason = `policy-${policy ?? 'unknown'}`
+  if (policy === 'ask') {
+    if (typeof ask === 'function') {
+      try {
+        const answer = await ask(chatId, `批准 ${data?.toolName ?? '此工具'} 吗？`)
+        if (answer === 'approve') {
+          decision = 'approve'
+          reason = 'user-approved'
+        } else {
+          decision = 'reject'
+          reason = 'user-rejected'
+        }
+      } catch {
+        decision = 'reject' // ask 通道异常 → fail-closed
+        reason = 'ask-error'
+      }
+    } else {
+      reason = 'no-ask-handler'
     }
   }
   // deny / skip（意外收到）/ 无 ask 能力 → decision 保持 'reject'
 
   await client.answerIntervention(sessionId, requestId, decision)
-  return decision
+  return detailed ? { decision, reason } : decision
 }

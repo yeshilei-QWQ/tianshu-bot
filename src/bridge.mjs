@@ -25,6 +25,7 @@ import { IlinkChannel } from './channels/ilink.mjs'
 import { resolveApprovalMode } from './approvals.mjs'
 import { handleApprovalEvent } from './approval-flow.mjs'
 import { createStore as createIlinkStore } from './core/ilink-creds.mjs'
+import { createAuditLogger } from './core/audit.mjs'
 import {
   createProgressTracker,
   shouldAbandonTurn,
@@ -115,25 +116,75 @@ export function isPidAlive(pid) {
 }
 
 /**
+ * 解析锁文件内容。兼容新 JSON 格式 `{ pid, processStartMs, createdAt }`
+ * 与旧纯数字 pid 格式（如 `"4242"`）。无效内容返回 `null`。
+ */
+export function parseLock(raw) {
+  const s = String(raw ?? '').trim()
+  if (!s) return null
+  if (s.startsWith('{')) {
+    try {
+      const obj = JSON.parse(s)
+      if (!Number.isInteger(obj?.pid) || obj.pid <= 0) return null
+      return {
+        pid: obj.pid,
+        processStartMs: Number.isFinite(obj.processStartMs) ? obj.processStartMs : null,
+        createdAt: typeof obj.createdAt === 'string' ? obj.createdAt : null,
+      }
+    } catch {
+      return null
+    }
+  }
+  if (!/^\d+$/.test(s)) return null
+  const pid = Number.parseInt(s, 10)
+  if (!Number.isInteger(pid) || pid <= 0) return null
+  return { pid, processStartMs: null, createdAt: null }
+}
+
+/**
  * 抢单例锁。返回 `{ ok: true }` 或 `{ ok: false, holderPid }`。
  *
  * 为什么必须有它：桌面端 sidecar、bot 的 serve、TUI **共用一个 home**，插件会被
  * 每个进程各加载一次 → 不加锁就会起 N 个桥，重复消费 iLink 游标、重复回消息。
- * 锁文件里记 pid，持有者已死则接管（崩溃后不留死锁）。
+ * 锁文件里记 `{ pid, processStartMs, createdAt }`；持有者已死，或 pid 虽活但
+ * 进程启动时间偏差超过 `maxStartSkewMs`（pid 复用），均允许接管。
  */
-export function acquireLock(lockPath, { pid = process.pid, isAlive = isPidAlive } = {}) {
+export function acquireLock(
+  lockPath,
+  {
+    pid = process.pid,
+    isAlive = isPidAlive,
+    getProcessStartTime,
+    maxStartSkewMs = 5000,
+    now = Date.now,
+    uptimeMs = () => process.uptime() * 1000,
+  } = {},
+) {
   try {
     if (existsSync(lockPath)) {
-      const holder = Number.parseInt(readFileSync(lockPath, 'utf8').trim(), 10)
-      if (Number.isInteger(holder) && holder !== pid && isAlive(holder)) {
-        return { ok: false, holderPid: holder }
+      const holder = parseLock(readFileSync(lockPath, 'utf8'))
+      if (holder && holder.pid !== pid && isAlive(holder.pid)) {
+        const actualStartMs = typeof getProcessStartTime === 'function' ? getProcessStartTime(holder.pid) : null
+        const isPidReused =
+          Number.isFinite(holder.processStartMs) &&
+          Number.isFinite(actualStartMs) &&
+          Math.abs(actualStartMs - holder.processStartMs) > maxStartSkewMs
+        if (!isPidReused) {
+          return { ok: false, holderPid: holder.pid }
+        }
       }
-      // 持有者已死或就是自己 → 接管
+      // 持有者已死、pid 复用或就是自己 → 接管
     }
     // 父目录可能还不存在（首次运行 / 插件刚装上）——不建就会 ENOENT，
     // 而调用方会把"写不进去"误读成"锁被占"。
     mkdirSync(dirname(lockPath), { recursive: true })
-    writeFileSync(lockPath, String(pid))
+    const nowMs = now()
+    const payload = {
+      pid,
+      processStartMs: Math.round(nowMs - uptimeMs()),
+      createdAt: new Date(nowMs).toISOString(),
+    }
+    writeFileSync(lockPath, JSON.stringify(payload))
     return { ok: true }
   } catch (err) {
     return { ok: false, error: err?.message ?? String(err) }
@@ -144,13 +195,21 @@ export function acquireLock(lockPath, { pid = process.pid, isAlive = isPidAlive 
 export function releaseLock(lockPath, { pid = process.pid } = {}) {
   try {
     if (!existsSync(lockPath)) return false
-    const holder = Number.parseInt(readFileSync(lockPath, 'utf8').trim(), 10)
-    if (holder !== pid) return false
+    const holder = parseLock(readFileSync(lockPath, 'utf8'))
+    if (!holder || holder.pid !== pid) return false
     unlinkSync(lockPath)
     return true
   } catch {
     return false
   }
+}
+
+/** 识别 serve 返回的会话不存在错误（404 / session not found）。 */
+export function isSessionNotFoundError(err) {
+  if (!err) return false
+  if (err.status === 404) return true
+  const msg = String(err?.message ?? err)
+  return /→ 404:/.test(msg) || /session.*not found/i.test(msg)
 }
 
 /* ------------------------------ 一轮消息编排 ------------------------------ */
@@ -162,7 +221,7 @@ export function releaseLock(lockPath, { pid = process.pid } = {}) {
  * 返回的 runTurn(sessionId, chatId, sendText, since, { ask }) →
  *   { terminal, lastEmittedAt }
  */
-export function createTurnRunner({ client, policy = 'skip', progressCfg = {}, now = Date.now, sleep } = {}) {
+export function createTurnRunner({ client, policy = 'skip', progressCfg = {}, now = Date.now, sleep, audit, channel } = {}) {
   const progressEnabled = progressCfg.enabled !== false
   const nap = sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)))
 
@@ -181,13 +240,22 @@ export function createTurnRunner({ client, policy = 'skip', progressCfg = {}, no
         })
       : null
 
-    async function flush() {
+    async function flush(terminal) {
       const full = buffer
       buffer = ''
       if (!full.trim()) return
-      for (const piece of chunkText(full, CHUNK_CHARS)) {
+      const pieces = chunkText(full, CHUNK_CHARS)
+      for (const piece of pieces) {
         await sendText(chatId, piece)
       }
+      audit?.logOutbound({
+        channel,
+        chatId,
+        sessionId,
+        text: full,
+        pieces: pieces.length,
+        terminal,
+      })
     }
 
     while (now() < deadline) {
@@ -203,7 +271,18 @@ export function createTurnRunner({ client, policy = 'skip', progressCfg = {}, no
         if (e.type === 'tool_result' && e.data?.id) pendingTools.delete(e.data.id)
 
         if (e.type === 'approval_required' && e.data?.requestId) {
-          await handleApprovalEvent({ event: e, chatId, policy, client, sessionId, sendText, ask })
+          const { decision, reason } = await handleApprovalEvent({
+            event: e, chatId, policy, client, sessionId, sendText, ask, detailed: true,
+          })
+          audit?.logApproval({
+            channel,
+            chatId,
+            sessionId,
+            requestId: e.data.requestId,
+            toolName: e.data.toolName,
+            decision,
+            reason,
+          })
           continue
         }
         if (e.type === 'text_delta' && typeof e.data?.text === 'string') {
@@ -219,19 +298,19 @@ export function createTurnRunner({ client, policy = 'skip', progressCfg = {}, no
       // 终态判定走 isTurnTerminal：一轮里每个工具调用后都会发 turn_complete，
       // 只有 isFinal 的那个才是整轮结束（细节见 progress.mjs）。
       const terminal = fresh.find(isTurnTerminal)
-      if (terminal) { await flush(); return { terminal: terminal.type, lastEmittedAt } }
+      if (terminal) { await flush(terminal.type); return { terminal: terminal.type, lastEmittedAt } }
       // 流已停但还没终态：再等一会；完全静默（且无在跑的工具）才返回
       if (shouldAbandonTurn({
         idleMs: now() - lastEmittedAt,
         freshCount: fresh.length,
         pendingToolCount: pendingTools.size,
       })) {
-        await flush()
+        await flush('silent-timeout')
         return { terminal: 'silent-timeout', lastEmittedAt }
       }
       await nap(POLL_MS)
     }
-    await flush()
+    await flush('timeout')
     return { terminal: 'timeout', lastEmittedAt }
   }
 }
@@ -268,6 +347,8 @@ export async function startBridge({
   configPath = DEFAULT_CONFIG_FILE,
   config: injectedConfig,
   serveOverride,
+  client: injectedClient,
+  registry: injectedRegistry,
   onLog = () => {},
   singleInstance = true,
   argv = [],
@@ -298,20 +379,20 @@ export async function startBridge({
       if (singleInstance) releaseLock(lockPath)
       return { ok: false, reason: 'no-serve-target' }
     }
-    const client = new TianshuClient({ baseUrl: target.baseUrl, token: target.token })
+    const client = injectedClient ?? new TianshuClient({ baseUrl: target.baseUrl, token: target.token })
     const store = new ChatSessionStore(join(stateDir, 'chat-sessions.jsonl'))
     // iLink 凭据目录：优先 config.channels.ilink.stateDir，缺省落到**顶层 stateDir**
     // （而非 ~/.dsh 或 undefined）——桥的所有状态本该在一处，且配置里漏写
     // channels.ilink.stateDir 时不该改变行为，更不该崩。
     const ilinkStateDirCfg = config.channels?.ilink?.stateDir
     const ilinkCreds = createIlinkStore(ilinkStateDirCfg ? absFromRoot(ilinkStateDirCfg) : stateDir)
-    const registry = buildRegistry(config, { ilinkCreds })
+    const registry = injectedRegistry ?? buildRegistry(config, { ilinkCreds })
 
     // 默认 ask 而不是 skip：skip 等于 dangerously-skip-permissions，
     // 任何能发消息给 bot 的账号都能让 agent 无确认地执行写类工具（ISSUES P0-2）。
     const policy = config.approvals?.policy ?? 'ask'
     const approvalMode = resolveApprovalMode(policy)
-    const runTurn = createTurnRunner({ client, policy, progressCfg: config.progress ?? {}, now, sleep })
+    const audit = createAuditLogger(join(stateDir, 'audit.jsonl'))
 
     const handleCommand = createCommandHandler({
       client,
@@ -322,35 +403,66 @@ export async function startBridge({
     })
 
     for (const ch of registry.all()) {
+      const runTurn = createTurnRunner({
+        client,
+        policy,
+        progressCfg: config.progress ?? {},
+        now,
+        sleep,
+        audit,
+        channel: ch.id,
+      })
       ch.setHandler(async (chatId, text) => {
         try {
+          audit.logInbound({ channel: ch.id, chatId, text, sessionId: store.get(chatId) })
           // 斜杠命令交给命令层（工作区切换 / 会话管理），不再散发消息
           if (isCommand(text)) {
             await handleCommand({ chatId, text, send: (c, t) => ch.sendText(c, t) })
             return
           }
-          let sessionId = store.get(chatId)
-          if (!sessionId) {
+          async function createAndBindSession() {
             const cwd = store.getCwd(chatId) ?? config.serve.cwd
             if (!cwd) {
               // 不再默认 homedir：那等于把用户主目录交给微信消息驱动（ISSUES P0-2）。
               await ch.sendText(chatId, '[桥] 未配置工作区：请在 config 的 serve.cwd 指定一个目录（不要填用户主目录），或用 /ws <路径> 指定后重发。')
-              return
+              return null
             }
-            sessionId = await client.createSession({
+            const newId = await client.createSession({
               cwd,
               title: `tianshu-bot:${chatId}`,
               model: config.serve.model,
               approvalMode,
             })
-            store.set(chatId, sessionId)
-            await ch.sendText(chatId, `（会话已建 ${sessionId}｜工作区 ${cwd}）`)
+            store.set(chatId, newId)
+            return { sessionId: newId, cwd }
+          }
+
+          let sessionId = store.get(chatId)
+          const hadExistingSession = Boolean(sessionId)
+          if (!sessionId) {
+            const created = await createAndBindSession()
+            if (!created) return
+            sessionId = created.sessionId
+            await ch.sendText(chatId, `（会话已建 ${sessionId}｜工作区 ${created.cwd}）`)
           }
           // 关键：/events 返回整个会话的累积事件。必须在 prompt 之前取一次快照作为
           // `since` 游标，否则每轮都会把历史所有 text_delta 当成新回复重发一遍
           // （表现为回复超长、被切多条、触发 iLink 限流，且用户收到重复的历史内容）。
-          const before = await client.events(sessionId)
-          await client.prompt(sessionId, text)
+          let before
+          try {
+            before = await client.events(sessionId)
+            await client.prompt(sessionId, text)
+          } catch (err) {
+            if (!hadExistingSession || !isSessionNotFoundError(err)) throw err
+            // 失效会话自动重建（最多重试一次，避免死循环）
+            store.clearSession(chatId)
+            const created = await createAndBindSession()
+            if (!created) return
+            sessionId = created.sessionId
+            await ch.sendText(chatId, `（原会话已失效，已自动新建 ${sessionId}｜工作区 ${created.cwd}）`)
+            before = await client.events(sessionId)
+            await client.prompt(sessionId, text)
+          }
           const { terminal } = await runTurn(sessionId, chatId, (c, t) => ch.sendText(c, t), before, {
             ask: (c, q) => ch.askQuestion(c, q),
           })

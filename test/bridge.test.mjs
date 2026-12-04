@@ -1,7 +1,7 @@
 // test/bridge.test.mjs — bridge.mjs 单测（配置/目标解析/单例锁/一轮编排）
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, writeFileSync, existsSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, writeFileSync, existsSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
@@ -9,13 +9,16 @@ import {
   resolveServeTarget,
   absFromRoot,
   isPidAlive,
+  parseLock,
   acquireLock,
   releaseLock,
+  isSessionNotFoundError,
   createTurnRunner,
   startBridge,
   DEFAULT_CONFIG_FILE,
   ROOT,
 } from '../src/bridge.mjs'
+import { createAuditLogger } from '../src/core/audit.mjs'
 
 /* ------------------------------ 目标解析 ------------------------------ */
 
@@ -335,4 +338,204 @@ test('startBridge：illink.stateDir 缺省时落到顶层 stateDir（不崩、�
 
 test('DEFAULT_CONFIG_FILE 指向仓库根的 config.local.json', () => {
   assert.equal(DEFAULT_CONFIG_FILE, join(ROOT, 'config.local.json'))
+})
+
+/* ------------------------------ P1-6 锁升级与 pid 复用 ------------------------------ */
+
+test('parseLock：兼容新 JSON 格式与旧纯数字格式，拒绝无效内容', () => {
+  assert.deepEqual(
+    parseLock('{"pid":1234,"processStartMs":1700000000000,"createdAt":"2026-01-01T00:00:00.000Z"}'),
+    { pid: 1234, processStartMs: 1700000000000, createdAt: '2026-01-01T00:00:00.000Z' },
+  )
+  assert.deepEqual(parseLock(' 4242 \n'), { pid: 4242, processStartMs: null, createdAt: null })
+  assert.equal(parseLock(''), null)
+  assert.equal(parseLock('0'), null)
+  assert.equal(parseLock('-5'), null)
+  assert.equal(parseLock('4242abc'), null)
+  assert.equal(parseLock('{bad json'), null)
+  assert.equal(parseLock('{"pid":-1}'), null)
+})
+
+test('acquireLock：写入 JSON 锁，并在 pid 复用（启动时间偏差超阈值）时允许接管', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'lock-p16-'))
+  try {
+    const p = join(dir, 'bridge.lock')
+    const got1 = acquireLock(p, { pid: 4242, now: () => 100_000, uptimeMs: () => 20_000 })
+    assert.deepEqual(got1, { ok: true })
+    const parsed = parseLock(readFileSync(p, 'utf8'))
+    assert.equal(parsed.pid, 4242)
+    assert.equal(parsed.processStartMs, 80_000)
+    assert.ok(parsed.createdAt)
+
+    // 同一进程启动时间在 maxStartSkewMs 内 → 仍判定活着，挡住后来者
+    const blocked = acquireLock(p, {
+      pid: 999,
+      isAlive: () => true,
+      getProcessStartTime: () => 82_000,
+      maxStartSkewMs: 5000,
+    })
+    assert.deepEqual(blocked, { ok: false, holderPid: 4242 })
+
+    // pid 虽活着但启动时间差超过 maxStartSkewMs → 判定 pid 复用，允许接管
+    const takeover = acquireLock(p, {
+      pid: 999,
+      isAlive: () => true,
+      getProcessStartTime: () => 200_000,
+      maxStartSkewMs: 5000,
+      now: () => 250_000,
+      uptimeMs: () => 50_000,
+    })
+    assert.deepEqual(takeover, { ok: true })
+    assert.equal(parseLock(readFileSync(p, 'utf8')).pid, 999)
+    assert.equal(releaseLock(p, { pid: 4242 }), false)
+    assert.equal(releaseLock(p, { pid: 999 }), true)
+  } finally { rmSync(dir, { recursive: true, force: true }) }
+})
+
+/* ------------------------------ P1-5 失效会话自动重建 ------------------------------ */
+
+test('isSessionNotFoundError：识别 404 与 session not found 错误', () => {
+  assert.equal(isSessionNotFoundError(new Error('serve GET /sessions/s1/events → 404: session not found')), true)
+  assert.equal(isSessionNotFoundError(new Error('Session s1 not found')), true)
+  assert.equal(isSessionNotFoundError({ status: 404, message: 'not found' }), true)
+  assert.equal(isSessionNotFoundError(new Error('serve POST /sessions/s1/prompt → 409: running')), false)
+  assert.equal(isSessionNotFoundError(new Error('network timeout')), false)
+  assert.equal(isSessionNotFoundError(null), false)
+})
+
+test('startBridge：已有会话 404 失效时自动清旧会话并重建一次（不死循环）', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'sb-rebuild-'))
+  const lockPath = join(dir, 'bridge.lock')
+  const sent = []
+  let handler = null
+  const fakeChannel = {
+    id: 'fake',
+    setHandler(fn) { handler = fn },
+    async start() {},
+    async stop() {},
+    async sendText(chatId, t) { sent.push({ chatId, text: t }) },
+    async askQuestion() { return 'reject' },
+  }
+  const fakeRegistry = { all: () => [fakeChannel] }
+
+  let createCount = 0
+  const prompts = []
+  const promptedSessions = new Set()
+  const fakeClient = {
+    async createSession() {
+      createCount += 1
+      return `new-s${createCount}`
+    },
+    async events(sid) {
+      if (sid === 'stale-s0') {
+        throw new Error('serve GET /sessions/stale-s0/events → 404: session not found')
+      }
+      if (!promptedSessions.has(sid)) return []
+      return [{ seq: 1, type: 'text_delta', data: { text: '重建后回复' } }, { seq: 2, type: 'turn_complete', data: { isFinal: true } }]
+    },
+    async prompt(sid, text) {
+      promptedSessions.add(sid)
+      prompts.push({ sid, text })
+    },
+  }
+  const cfg = {
+    stateDir: dir,
+    serve: { baseUrl: 'http://127.0.0.1:1', token: 't', cwd: dir, model: 'm' },
+    channels: {},
+    progress: { enabled: false },
+  }
+  try {
+    const h = await startBridge({
+      config: cfg,
+      singleInstance: true,
+      lockPath,
+      client: fakeClient,
+      registry: fakeRegistry,
+      sleep: async () => {},
+    })
+    assert.equal(h.ok, true)
+    h.store.set('u1', 'stale-s0')
+
+    await handler('u1', '你好')
+    assert.equal(createCount, 1, '应重建一次会话')
+    assert.equal(h.store.get('u1'), 'new-s1')
+    assert.deepEqual(prompts, [{ sid: 'new-s1', text: '你好' }])
+    assert.ok(sent.some((m) => m.text.includes('原会话已失效') && m.text.includes('new-s1')))
+    assert.ok(sent.some((m) => m.text === '重建后回复'))
+
+    // 若新建会话依然 404，最多重试一次，不死循环
+    const failClient = {
+      async createSession() { return 'always-404' },
+      async events() { throw new Error('serve GET /sessions/x/events → 404: session not found') },
+      async prompt() {},
+    }
+    const sent2 = []
+    let handler2 = null
+    const ch2 = {
+      id: 'fake2',
+      setHandler(fn) { handler2 = fn },
+      async start() {},
+      async stop() {},
+      async sendText(chatId, t) { sent2.push(t) },
+      async askQuestion() { return 'reject' },
+    }
+    h.stop()
+    const h2 = await startBridge({
+      config: cfg,
+      singleInstance: true,
+      lockPath,
+      client: failClient,
+      registry: { all: () => [ch2] },
+      sleep: async () => {},
+    })
+    h2.store.set('u2', 'stale-s2')
+    await handler2('u2', '再试')
+    assert.ok(sent2.some((t) => t.includes('[桥错误]') && t.includes('404')))
+    h2.stop()
+  } finally { rmSync(dir, { recursive: true, force: true }) }
+})
+
+/* ------------------------------ P1-9 审计日志接入 ------------------------------ */
+
+test('createTurnRunner：审批结束与 flush 出站时写入审计日志', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'turn-audit-'))
+  try {
+    const auditFile = join(dir, 'audit.jsonl')
+    const clock = fakeClock()
+    const audit = createAuditLogger(auditFile, { now: clock.now })
+    const client = {
+      events: scriptedClient([
+        [{ seq: 1, type: 'approval_required', data: { requestId: 'req-1', toolName: 'bash', input: { command: 'secret-cmd' } } }],
+        [{ seq: 2, type: 'text_delta', data: { text: '执行完成' } }, { seq: 3, type: 'turn_complete', data: { isFinal: true } }],
+      ]).events,
+      answerIntervention: async () => {},
+    }
+    const run = createTurnRunner({
+      client,
+      policy: 'ask',
+      progressCfg: { enabled: false },
+      now: clock.now,
+      sleep: clock.sleep,
+      audit,
+      channel: 'ilink',
+    })
+    const { send } = collector()
+    await run('s-audit', 'wx-user-12345', send, [], { ask: async () => 'approve' })
+
+    const lines = readFileSync(auditFile, 'utf8').trim().split('\n').map((l) => JSON.parse(l))
+    assert.equal(lines.length, 2)
+    assert.equal(lines[0].event, 'approval')
+    assert.equal(lines[0].channel, 'ilink')
+    assert.equal(lines[0].requestId, 'req-1')
+    assert.equal(lines[0].toolName, 'bash')
+    assert.equal(lines[0].decision, 'approve')
+    assert.equal(lines[0].reason, 'user-approved')
+    assert.equal(JSON.stringify(lines[0]).includes('secret-cmd'), false, '绝不记录工具参数明文')
+
+    assert.equal(lines[1].event, 'outbound')
+    assert.equal(lines[1].channel, 'ilink')
+    assert.equal(lines[1].pieces, 1)
+    assert.equal(lines[1].terminal, 'turn_complete')
+    assert.equal(lines[1].preview, '执行完成')
+  } finally { rmSync(dir, { recursive: true, force: true }) }
 })

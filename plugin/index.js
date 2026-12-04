@@ -127,7 +127,14 @@ async function bootstrap() {
     }
 
     // 先试完整桥（连宿主自己的 serve → 会话是原生会话，看不到"外部会话"问题）。
-    const handle = await startBridge({ config, singleInstance: false, lockPath })
+    // startBridge 抛错（例如通道启动失败）时不应释放锁或退成 idle，而应回落工具模式。
+    let handle
+    try {
+      handle = await startBridge({ config, singleInstance: false, lockPath })
+    } catch (err) {
+      noteError(err)
+      handle = { ok: false, reason: `bridge-error: ${err?.message ?? err}` }
+    }
     if (handle.ok) {
       state.mode = 'bridge'
       state.bridge = handle
@@ -136,7 +143,7 @@ async function bootstrap() {
       return
     }
 
-    // 没有 serve 目标 → 退化为工具模式（典型：桌面端 sidecar 的 token 不在 env）。
+    // 没有 serve 目标或桥启动失败 → 退化为工具模式（典型：桌面端 sidecar 的 token 不在 env）。
     state.reason = handle.reason
     await startInboxPoller({
       creds,
