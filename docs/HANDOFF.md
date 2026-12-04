@@ -872,8 +872,8 @@ node -e "const l=require('fs').readFileSync('.state/chat-sessions.jsonl','utf8')
 | P1 | P1-5 | ~~失效会话自动重建（`bridge.mjs` 建会话处，识别「会话不存在」并清映射重建一次）~~ **已于 2026-12-04 修复**（commit `9ae3ee6`，见文末第十一节） |
 | P1 | P1-6 | ~~锁文件 pid 复用误判（`acquireLock` 只比 pid；建议加启动时刻或 mtime 判据）~~ **已于 2026-12-04 修复**（commit `9ae3ee6`，见文末第十一节） |
 | P1 | P1-9 | ~~审计日志 `audit.jsonl`（入站/审批决定/出站摘要）~~ **已于 2026-12-04 修复**（commit `9ae3ee6`，见文末第十一节） |
-| P2 | P2-1..P2-7 | 轮询退化、发送限流粒度、重试退避、首字延迟、会话表压缩、常量可配、409 退避 |
-| P3 | P3-1..P3-5 | 注释漂移、单例锁为何两处加锁的说明、`boundCredentials` 静默吞错、`engines` 补 Node 版本 |
+| P2 | P2-1..P2-7 | ~~轮询退化、发送限流粒度、重试退避、首字延迟、会话表压缩、常量可配、409 退避~~ **已于 2026-12-04 全部修复**（commit `4915305`，见文末第十二节；ISSUES 全部清零） |
+| P3 | P3-1..P3-5 | ~~注释漂移、单例锁为何两处加锁的说明、`boundCredentials` 静默吞错、`engines` 补 Node 版本~~ **P3-2..P3-5 已于 2026-12-04 全部修复**（commit `4915305`，P3-1 为误判，见文末第十二节） |
 
 **P2-1 的处理建议**：报告自己也标了未验证。`bridge.mjs` 的注释有实测结论（`/events` 返回累积事件，必须用游标去重）。改增量拉取等于改与宿主的协议，风险高；建议只改去重键（`ts` → `ts:type`），不动拉取方式。
 
@@ -921,3 +921,18 @@ node -e "const l=require('fs').readFileSync('.state/chat-sessions.jsonl','utf8')
 - **P1-6**：`acquireLock`/`releaseLock` 升级为 JSON 锁格式（兼容旧纯数字锁），支持 `getProcessStartTime` 判别 pid 复用并接管；
 - **P1-9**：新建 `src/core/audit.mjs` 并接入 `src/bridge.mjs` / `src/approval-flow.mjs`，入站/审批/出站摘要写入 `audit.jsonl`（`chatId` 掩码、正文截断、不落审批参数明文、写失败不抛错）；
 - **验证**：全量 `node --test` **254/254** 通过，`node src/smoke.mjs --dry` 通过；commit `9ae3ee6`（本地待 push）；发行包待决定是覆盖重打未上传的 `1.0.1` 还是升版 `1.0.2`。
+
+### 十二、2026-12-04 续之四 —— P2/P3 全部清零
+
+- **P2-1..P2-7**：
+  - `createTurnRunner` 去重键加强为 `ts:type`（不改 `/events` 协议）；
+  - 首字快速轮询 `initialPollMs=250` 退避至 `pollMs=700` 与 `config.turn` / `config.channels.ilink` 常量可配；
+  - `ChatSessionStore.compact()` 原子压缩（达 200 行自动触发）；
+  - `TianshuClient.prompt` 409 指数退避（1s→5s）；
+  - `IlinkChannel._pollLoop` 异常指数退避（1s→30s，成功即复位）与 bot 级发送限流说明；
+- **P3-2..P3-5**（P3-1 为误判，ISSUES 全部清零）：
+  - 修正 `bridge.mjs` / `ilink.mjs` 过时注释；
+  - 补充插件与桥两处单例锁分工说明；
+  - `boundCredentials` 异常落入 `state.errors` 不再静默吞错；
+  - `package.json` 声明 `engines.node >=20.0.0`；
+- **验证**：全量 `node --test` **263/263** 通过，`node src/smoke.mjs --dry` 通过；`node src/smoke.mjs` 实连本机 `127.0.0.1:59971` 时因该端口 serve 当前未运行返回 `fetch failed`；commit `4915305`（本地待 push，发行包版本待定）。
