@@ -861,6 +861,7 @@ node -e "const l=require('fs').readFileSync('.state/chat-sessions.jsonl','utf8')
 | --- | --- |
 | **1.0.0** | 已于 2026-12-02 00:08 上传插件库，**待核验发布者身份**（14 天窗口）。平台那份 `source_commit=fa2fdfe`。**不要重新生成 1.0.0**，否则本地与平台记录字节不一致 |
 | **1.0.1** | 本地已生成 `dist\tianshu-wechat-bridge-1.0.1.zip`（26 文件，`source_commit=1fadbdc`），四项校验全绿，**未上传**。待发布者核验后再决定是否提交 |
+| **1.0.2** | 本地已生成 `dist\tianshu-wechat-bridge-1.0.2.zip`（28 文件，64912B，`source_commit=69d2ea9`，`release_id=rel_tianshu_wechat_bridge_102`，已含 `src/core/mask.mjs` 与 `src/core/audit.mjs`），四项发布校验全绿，**未上传** |
 
 发布流程与阻塞点见 `docs/publish.md`；宿主安装要求平台签名（`official/:pluginId/:version/:releaseId.zip`），本地目录装不上是设计。
 
@@ -936,3 +937,14 @@ node -e "const l=require('fs').readFileSync('.state/chat-sessions.jsonl','utf8')
   - `boundCredentials` 异常落入 `state.errors` 不再静默吞错；
   - `package.json` 声明 `engines.node >=20.0.0`；
 - **验证**：全量 `node --test` **263/263** 通过，`node src/smoke.mjs --dry` 通过；`node src/smoke.mjs` 实连本机 `127.0.0.1:59971` 时因该端口 serve 当前未运行返回 `fetch failed`；commit `4915305`（本地待 push，发行包版本待定）。
+
+### 十三、2026-12-04 续之五 —— 真实 LLM 端到端实测通过 + 1.0.2 发行包构建
+
+- **真实 LLM 端到端实测**（CLI 侧 `RIVET_HOME` 完成设备授权登录后，用 `tianshu-runtime.exe` 隔离拉起 `entry.js serve --port 3210`）：
+  - `smoke.mjs`：exit `0`，验证真实 `text_delta: pong` → `turn_complete`；
+  - `cli` 通道实测：收到真实回复「收到」，验证 P1-6 JSON 锁运行期落盘与退出自动释放，验证 P1-9 `audit.jsonl` 的 `inbound`/`outbound` 与 `chatId` 掩码脱敏；
+  - P1-5 失效会话自动重建：替换无效 `sessionId` 后自动 404 识别重建并收到真实回复「重建」；
+  - 实测完毕后临时 `serve` 与临时目录均已清理。
+- **1.0.2 升版与发行包**：
+  - `tianshu.plugin.json` 升版至 `1.0.2`（commit `69d2ea9`）并构建 `dist\tianshu-wechat-bridge-1.0.2.zip`（28 文件，64912B，`release_id=rel_tianshu_wechat_bridge_102`，`source_commit=69d2ea9`）；
+  - 全量 `node --test` **263/263** 通过，`npm run check:release`、`check-zip.ps1`、`verify-plugin.mjs` 四项发布校验全绿。
