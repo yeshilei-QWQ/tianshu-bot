@@ -820,7 +820,7 @@ npm run check:release
 | P1-7 | `src\core\mask.mjs`（新增）+ `src\channels\ilink.mjs` 四处日志 | chatId 统一掩码；`plugin-runtime.mjs` 保留 `maskId` re-export 兼容旧调用方 |
 | P1-3 | `src\channels\ilink.mjs` 入站循环 | 图片/非文本消息回一条「暂不支持」，不再静默丢弃 |
 
-提交：`3712ecd`（P0-3/P1-1/P1-4/P1-8）→ `d807e6a`（环境布置）→ `1fadbdc`（清单版本）→ `20c2c11`（P0-2/P0-4）→ `dfb7b56`（P1-7/P1-3）。**六个提交尚未 push。**
+提交：`3712ecd`（P0-3/P1-1/P1-4/P1-8）→ `d807e6a`（环境布置）→ `1fadbdc`（清单版本）→ `20c2c11`（P0-2/P0-4）→ `dfb7b56`（P1-7/P1-3）。~~**六个提交尚未 push。**~~（已过时：以上提交均已推至 `origin/main`。）
 
 ### 四、环境布置进包（ISSUES P0-1 的实际解法）
 
@@ -898,3 +898,18 @@ node -e "const l=require('fs').readFileSync('.state/chat-sessions.jsonl','utf8')
 - 真实宿主安装（被平台签名挡住）
 - 审批卡片、会话绑定、UI 呈现
 - 微信真机在**新版配置**下（`allowedUsers` 生效后）的收发——升级后需要重新走一遍
+
+### 十、2026-12-04 续之二 —— 复核补漏与 1.0.1 重打
+
+- **本轮修复**（commit `85eafb2`）：
+  - P1-1：`_parseApproval` 英文保留 `\b`、中文限定句末或标点/空白边界，防止前缀误批准；
+  - P0-2：工具模式 `startInboxPoller` 补齐 `allowedUsers` fail-closed 白名单与 `onReject` 脱敏回调；
+  - P0-4：`ilink-creds.mjs` 仅 `saveCredentials` 调用 `tightenAcl`，`saveBuf` 不再同步跑 `icacls`；
+  - P1-3：非文本消息回复前先保存本次 `contextToken`；
+  - P1-4：`wechat_send` 通过 `sendChunkedText` 实现相邻分片 ≥2000ms 间隔；
+  - 3.x 兼容入口同步：`plugin/index.js` 对齐 `defaultConfig()` 安全默认值、`allowedUsers` 与分片节流；
+  - 配置与文档：修复 `config.example.json` 中 `serve.approvalMode`（改为 `"manual"`）与 `approvals.policy: "ask"` 的冲突，修复 `SETUP.md` 三处脱节（`allowedUsers` 必填与取法、发行包不含 `src/main.mjs`、Windows `icacls` 降级已知限制）；
+  - 单测补齐：更新并补充 `approval-parse`、`ilink-channel`、`tianshu-client`、`plugin-runtime`、`tpi-plugin` 相关用例。
+- **验证与发行包**：
+  - 全量 `node --test` **245/245** 通过（0 fail，0 skipped），`node src/smoke.mjs --dry` 通过；
+  - `1.0.1` 发行包已按 `source_commit=85eafb2` 重打（27 个文件，已纳入 `src/core/mask.mjs`），四项发布校验全绿（`check:release` / `check-zip.ps1` / `verify-plugin.mjs` 均通过）；仍未上传，本地新提交待确认后 push。
