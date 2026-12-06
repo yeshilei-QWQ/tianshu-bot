@@ -962,9 +962,12 @@ node -e "const l=require('fs').readFileSync('.state/chat-sessions.jsonl','utf8')
 - **本机 `v4.1.54` 本地插件安装核实**：只读查证 runtime 代码，`POST /plugins/install` 无安装分支（400/403）、`GET /plugins/installed` 硬编码 `plugins: []`，需走插件库或新版宿主；
 - **最终基线与交付**：`node --test` **270/270** 通过，四项发布校验全绿；基于 `0934172` 重打 `1.0.2` 发行包（66427B，SHA-256 `40460a33c2d5a289c5d7a55543639f4bcd362abace40c6e12023e5c20da7034e`）与证据交付包 `dist\tianshu-wechat-bridge-1.0.2-with-evidence.zip`（68136B）；临时测试进程与目录已清理干净。
 
-### 十五、2026-12-06 续 —— 1.0.2 问题清单全量本地修复（升版 1.0.3）
+### 十五、2026-12-06 续 —— 1.0.2 问题清单全量本地修复（升版 1.0.3，已提交推送并打包）
 
-对照合作方/审核方反馈的 `问题清单-1.0.2.md`（11 条 P1 + 24 条 P2，共 35 条），已将**全部本地可修项**在仓库内修完并升版至 `1.0.3`（尚未重新打包/推送，待确认）：
+对照合作方/审核方反馈的 `问题清单-1.0.2.md`（11 条 P1 + 24 条 P2，共 35 条），已将**全部本地可修项**在仓库内修完、提交推送（commit `d2788d3`），并构建完成 `1.0.3` 发行包：
+
+- **发行包产物**：`dist\tianshu-wechat-bridge-1.0.3.zip`（27 条目，70,728 字节，`release_id=rel_tianshu_wechat_bridge_103`，`source_commit=d2788d38acd82e59c236c435e88582c0e6f5421e`，`permission_digest=605d55d15c38407aaf78c12036e6a70b52a28f9c906e9a6a1a25e9e3841e21d9`，ZIP SHA-256 `3bc498e623d011e538081b8859654a6ed3aae67795ecf4b60b720761311a23c8`）。
+- **验证证据**：`node --test` **283/283** 通过；四项发布校验（`check-contents.mjs` / `check-release-meta.mjs` / `check-zip.ps1` / `verify-plugin.mjs dist/release`）全部通过。
 
 - **安全与合规（P1-1 ~ P1-11 全部已修）**：
   - `P1-1`：`tianshu.plugin.json` 与 `package.json` 权限补齐 `"shell": true`，升版 `1.0.3`；
