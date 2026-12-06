@@ -880,32 +880,32 @@ node -e "const l=require('fs').readFileSync('.state/chat-sessions.jsonl','utf8')
 
 **P2-1 的处理建议**：报告自己也标了未验证。`bridge.mjs` 的注释有实测结论（`/events` 返回累积事件，必须用游标去重）。改增量拉取等于改与宿主的协议，风险高；建议只改去重键（`ts` → `ts:type`），不动拉取方式。
 
-### 八、在手线清单与下次接手顺序（2026-12-06 收工后）
+### 八、在手线清单与下次接手顺序（2026-12-06 晚收工后 · 1.0.4 基线）
 
 | 线头 | 状态 | 完成定义 | 恢复入口 |
 | --- | --- | --- | --- |
-| **1.0.3 复检与插件库上架** | 挂起（等外部） | 审核方用 `1.0.3` 复检通过，且发布者核验 `verified: true` 后完成上架 | 交付 `dist\tianshu-wechat-bridge-1.0.3.zip`（SHA-256 `3bc498e6…11a23c8`），并同步告知对方 3 项宿主/平台侧限制（见第十五节） |
-| **本机微信桥升级配置** | 待操作（按需） | 本机 `config.local.json` 补齐 `workspaces.allowedRoots` 与 `channels.ilink.allowedUsers` 后实测 1.0.3 带编号审批与识图 | `node src/smoke.mjs --dry` → 启动 `rivet serve`（3210）→ `node src/main.mjs` |
+| **1.0.4 复检与插件库上架** | 挂起（等外部） | 审核方用 `1.0.4` 复检清零，且发布者核验 `verified: true` 后完成上架 | 交付 `dist\tianshu-wechat-bridge-1.0.4.zip`（SHA-256 `9e3536d0…ed19f3f`），并同步告知对方 3 项宿主/平台侧限制（见第十五节） |
+| **本机微信桥升级配置** | 待操作（按需） | 本机 `config.local.json` 补齐 `workspaces.allowedRoots` 与 `channels.ilink.allowedUsers` 后实测 `1.0.4` 带编号审批与识图 | `node src/smoke.mjs --dry` → 启动 `rivet serve`（3210）→ `node src/main.mjs` |
 | **真实宿主内安装验证** | 挂起（等宿主升级） | 新版宿主开放本地安装或平台签名通道后，在真实天枢桌面端完成安装、审批 UI 与工具实测 | 见 `docs/publish.md` 与 `scripts/verify-plugin.mjs` |
 | **长任务 >70s 进度 & 409 真机实测** | 可选 | 微信真机验证长任务进度上报与并发连发 409 退避 | 保持本机桥运行，微信连发测试 |
 
-**升级到 1.0.3 前必看（3 项行为收紧）**：
+**升级到 1.0.4 前必看（3 项行为收紧）**：
 1. `workspaces.allowedRoots` 缺省为空改为 **fail-closed 拒绝 `/ws`**——本机 `config.local.json` 必须显式填入允许的根目录。
 2. `/list` 与 `/use` 仅暴露/允许本 `chatId` 归属会话（不再接管桌面端新建会话），且受 `allowedRoots` 约束。
-3. 微信侧审批问句带递增编号 `#seq`，需回复如 `批准 1` / `1 好的`；直接回 `好` 或发图不会消费审批。
+3. 微信侧审批问句带递增编号 `#seq`，需回复明确无保留的批准词（如 `批准 1` / `1 好的`）；含 `?`/`？` 或否定/转折词（`别`/`但是`/`不过` 等）一律 `reject`，无关文本或纯图片不消费审批。
 
-### 九、验证边界（2026-12-06 更新）
+### 九、验证边界（2026-12-06 晚更新 · 1.0.4）
 
 已实测：
 
-- `node --test`：**283 / 283 / 0**（含新增 `test/review-1.0.2-fixes.test.mjs`，覆盖 `1.0.2` 问题清单全部本地可修项）
-- 四项发布校验（`1.0.3`）：`check-contents.mjs`（26/26 全匹配）/ `check-release-meta.mjs` / `check-zip.ps1`（27 条目、零违规）/ `verify-plugin.mjs dist/release`（31 处相对 import 均在包根内）全绿
+- `node --test`：**284 / 284 / 0**（含 `test/review-1.0.2-fixes.test.mjs`，覆盖 `1.0.2` 问题清单 35 条全部本地可修项及 `1.0.3` 复检剩余 2 条）
+- 四项发布校验（`1.0.4`）：`check-contents.mjs`（26/26 全匹配）/ `check-release-meta.mjs` / `check-zip.ps1`（27 条目、71,120B、零违规）/ `verify-plugin.mjs dist/release`（31 处相对 import 均在包根内）全绿
 - `node src/smoke.mjs --dry`：配置自检通过
 - （`1.0.2` 基线已实测）凭据 ACL 收紧、微信真机文字去重、中文审批正负例、`audit.jsonl` 脱敏、7752 字 6 片 ≥2s 调速、`/del` 重建、微信发图 259KB JPEG 识图、CLI 端到端与失效会话自动重建
 
 未实测：
 
-- `1.0.3` 改动后（带 `#seq` 编号审批、`allowedRoots` realpath、toolset 图片）尚未重跑**微信真机**端到端
+- `1.0.3` / `1.0.4` 改动后（带 `#seq` 编号与混合句拦截审批、`allowedRoots` realpath、toolset 图片、超时游标接力）尚未重跑**微信真机**端到端
 - 真实宿主内安装与 GUI 审批卡片/UI 呈现（受 `v4.1.54` 未实现本地安装分支及发布者未核验阻塞）
 - 平台官方预检接口 `POST /api/v1/tianshu/packages/validate`（需发布者认证）
 - 微信真机 >70s 长任务进度上报与并发连发 409
