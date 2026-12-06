@@ -33,7 +33,7 @@ const __dirname = dirname(fileURLToPath(import.meta.url))
 export const ROOT = join(__dirname, '..')
 export const DEFAULT_CONFIG_FILE = join(ROOT, 'config.local.json')
 
-export const TURN_TIMEOUT_MS = 5 * 60_000
+export const TURN_TIMEOUT_MS = 15 * 60_000
 export const POLL_MS = 700
 export const INITIAL_POLL_MS = 250
 // 一轮回复收集完再发，而不是逐 text_delta 发：微信侧短时间收到十几条碎片会触发限流
@@ -277,6 +277,7 @@ export function createTurnRunner({
     }
     const seen = new Set(beforeKeys)
     let prevRawEvents = Array.isArray(since) ? since.map((e) => JSON.stringify(e)) : []
+    let lastEventsSnapshot = Array.isArray(since) ? [...since] : []
     const deadline = now() + terminalTimeoutMs
     let lastEmittedAt = now()
     let currentPollMs = Math.min(initialPollMs, pollMs)
@@ -311,6 +312,7 @@ export function createTurnRunner({
 
     while (now() < deadline) {
       const events = await client.events(sessionId)
+      lastEventsSnapshot = events
       const hasStableKeys = events.some((e) => e.seq != null || e.ts != null)
       let isCumulativeSnapshot = false
       let fresh
@@ -390,12 +392,12 @@ export function createTurnRunner({
         pendingToolCount: pendingTools.size,
       })) {
         await flush('silent-timeout')
-        return { terminal: 'silent-timeout', lastEmittedAt }
+        return { terminal: 'silent-timeout', lastEmittedAt, resumeSince: lastEventsSnapshot }
       }
       await nap(currentPollMs)
     }
     await flush('timeout')
-    return { terminal: 'timeout', lastEmittedAt }
+    return { terminal: 'timeout', lastEmittedAt, resumeSince: lastEventsSnapshot }
   }
 }
 
@@ -502,6 +504,8 @@ export async function startBridge({
     })
 
     const turnCfg = config.turn ?? {}
+    // 超时后保留已消费快照，供同一会话下一轮接力投递剩余输出，不丢弃超时后的最终回复。
+    const pendingResumeSince = new Map()
     for (const ch of registry.all()) {
       const runTurn = createTurnRunner({
         client,
@@ -562,11 +566,14 @@ export async function startBridge({
           let before
           const promptOpts = images ? { images } : undefined
           try {
-            before = await client.events(sessionId)
+            const carried = pendingResumeSince.get(sessionId)
+            pendingResumeSince.delete(sessionId)
+            before = carried ?? await client.events(sessionId)
             await client.prompt(sessionId, text, promptOpts)
           } catch (err) {
             if (!hadExistingSession || !isSessionNotFoundError(err)) throw err
             // 失效会话自动重建（最多重试一次，避免死循环）
+            pendingResumeSince.delete(sessionId)
             store.clearSession(chatId)
             const created = await createAndBindSession()
             if (!created) return
@@ -575,9 +582,12 @@ export async function startBridge({
             before = await client.events(sessionId)
             await client.prompt(sessionId, text, promptOpts)
           }
-          const { terminal } = await runTurn(sessionId, chatId, (c, t) => ch.sendText(c, t), before, {
+          const { terminal, resumeSince } = await runTurn(sessionId, chatId, (c, t) => ch.sendText(c, t), before, {
             ask: (c, q) => ch.askQuestion(c, q),
           })
+          if ((terminal === 'timeout' || terminal === 'silent-timeout') && Array.isArray(resumeSince)) {
+            pendingResumeSince.set(sessionId, resumeSince)
+          }
           // 仅在有异常终态时补一句提示；turn_complete 不发（此前无条件 sendText('')，
           // 空消息被 iLink 判为 invalid arguments 并触发无谓重试）。
           if (terminal !== 'turn_complete') {

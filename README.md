@@ -2,7 +2,7 @@
 
 把微信（腾讯官方 ClawBot / iLink 协议）与本地 CLI 接进**天枢 agent**（`rivet serve`）的桥接层，支持两种运行形态：
 
-1. **天枢 TPI 1.0 插件**（`tianshu-wechat-bridge`，当前版本 `1.0.3`）：随天枢宿主启动，自动发现可用 serve 进入完整桥模式，或退化为工具模式，在对话中提供 `wechat_status` / `wechat_inbox` / `wechat_send` 三个工具。
+1. **天枢 TPI 1.0 插件**（`tianshu-wechat-bridge`，当前版本 `1.0.4`）：随天枢宿主启动，自动发现可用 serve 进入完整桥模式，或退化为工具模式，在对话中提供 `wechat_status` / `wechat_inbox` / `wechat_send` 三个工具。
 2. **独立进程形态**（完整源码仓）：独立运行 `node src/main.mjs`，配合本地浏览器控制台（`bin/console.mjs`）管理连接、扫码与工作区。
 
 ```
@@ -12,7 +12,7 @@
 本地控制台 ───────────┘（仅 127.0.0.1：连接状态 / 扫码绑定解绑 / 工作区限制）
 ```
 
-## 核心能力（1.0.3）
+## 核心能力（1.0.4）
 
 - **微信文本、语音转写与图片识图**：
   - 文本与语音转写直接驱动天枢对话，整轮回复按 1500 字切分、≥2s 串行节流发送（避免 iLink `ret=-2` 限流）。
@@ -41,7 +41,7 @@
 
 ### 方式一：TPI 1.0 插件发行包（推荐）
 
-拿到签名发行包 `tianshu-wechat-bridge-1.0.3.zip` 后，完整环境布置见 [SETUP.md](SETUP.md)：
+拿到签名发行包 `tianshu-wechat-bridge-1.0.4.zip` 后，完整环境布置见 [SETUP.md](SETUP.md)：
 
 1. 按 `config.example.json` 创建 `config.local.json`，填入 `serve`、`workspaces.allowedRoots` 与 `channels.ilink.allowedUsers`。
 2. 运行 `node bin/ilink-login.mjs` 完成微信扫码绑定（可选依赖 `qrcode-generator`，未安装时自动降级为打印登录链接）。
@@ -103,7 +103,7 @@ npm run smoke            # 端到端验证建会话 → prompt → 收回复（0
 ## 目录结构
 
 ```
-tianshu.plugin.json          TPI 1.0 插件清单（1.0.3）
+tianshu.plugin.json          TPI 1.0 插件清单（1.0.4）
 plugin/tpi/index.mjs         TPI 1.0 插件入口
 src/bridge.mjs               核心库入口（单例锁、事件轮询与去重、通道装配）
 src/plugin-runtime.mjs       插件运行时零件（环形缓冲、轮询退避、发送调速）
@@ -130,17 +130,17 @@ scripts/verify-plugin.mjs    本地清单、自包含与契约校验
 ## 测试与发布校验
 
 ```bash
-npm test                     # 全量单测（283 项，node --test）
+npm test                     # 全量单测（284 项，node --test）
 npm run verify:plugin        # TPI 1.0 清单、自包含与最小宿主握手校验
 ```
 
 构建与校验发行包（详见 [docs/publish.md](docs/publish.md)）：
 
 ```bash
-node scripts/build-release.mjs --publisher-id <id> --version 1.0.3 --release-id rel_tianshu_wechat_bridge_103
-powershell -ExecutionPolicy Bypass -File scripts/pack-release.ps1 -Version 1.0.3
+node scripts/build-release.mjs --publisher-id <id> --version 1.0.4 --release-id rel_tianshu_wechat_bridge_104
+powershell -ExecutionPolicy Bypass -File scripts/pack-release.ps1 -Version 1.0.4
 npm run check:release
-powershell -ExecutionPolicy Bypass -File scripts/check-zip.ps1 -Zip dist/tianshu-wechat-bridge-1.0.3.zip
+powershell -ExecutionPolicy Bypass -File scripts/check-zip.ps1 -Zip dist/tianshu-wechat-bridge-1.0.4.zip
 node scripts/verify-plugin.mjs dist/release
 ```
 

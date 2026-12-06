@@ -16,14 +16,14 @@ import { createCommandHandler } from '../src/commands.mjs'
 import { ChatSessionStore } from '../src/core/sessions.mjs'
 import { IlinkChannel } from '../src/channels/ilink.mjs'
 import { CliChannel } from '../src/channels/cli.mjs'
-import { buildRegistry, createTurnRunner, acquireLock, defaultGetProcessStartTime } from '../src/bridge.mjs'
+import { buildRegistry, createTurnRunner, acquireLock, defaultGetProcessStartTime, TURN_TIMEOUT_MS } from '../src/bridge.mjs'
 import { createInboxBuffer, startInboxPoller, sendChunkedText, createSendPacer } from '../src/plugin-runtime.mjs'
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 
-test('P1-1: tianshu.plugin.json 声明 shell: true 且版本为 1.0.3', () => {
+test('P1-1: tianshu.plugin.json 声明 shell: true 且版本为 1.0.4', () => {
   const manifest = JSON.parse(readFileSync(join(ROOT, 'tianshu.plugin.json'), 'utf8'))
-  assert.equal(manifest.version, '1.0.3')
+  assert.equal(manifest.version, '1.0.4')
   assert.deepEqual(manifest.permissions, { fs: true, net: true, shell: true })
 })
 
@@ -54,15 +54,24 @@ test('P1-3 + P2-3 + P2-4 + P2-8: 审批编号关联、纯图片不消费、入�
   const negatives = [
     '好像不对', '对不起不行', '可以取消吗', '不同意', '不行', '不要',
     '拒绝', '算了', '等一下', 'no', 'nope', 'n', 'cancel', 'reject', 'yuck', 'you cannot',
+    // 1.0.3 复检发现的混合保留句与疑问句
+    '行，先别执行', '没问题吧？', '对，但是先别删', '好，不过先等一下',
+    '可以，但是不要动那个文件', 'yes, but wait',
   ]
   for (const w of negatives) {
     assert.equal(ch._parseApproval(w), 'reject', `应拒绝: ${w}`)
   }
 
+  // 带编号 + 否定限定必须判 reject
+  const mixedDecision = ch.askQuestion('u1', '批准 edit 吗？')
+  await new Promise((r) => setTimeout(r, 10))
+  ch._handleInbound({ from: 'u1', text: '批准 1，但是先别删那个 config' })
+  assert.equal(await mixedDecision, 'reject')
+
   // P1-3 & P2-3: 挂起审批时，无关文本和纯图片都不消费审批；带编号的同意词才批准
   const decisionPromise = ch.askQuestion('u1', '批准 bash 吗？')
   await new Promise((r) => setTimeout(r, 10))
-  assert.match(sent[0], /#1/)
+  assert.match(sent[sent.length - 1], /#2/)
 
   ch._handleInbound({ from: 'u1', text: '等一下我看看' })
   assert.equal(ch.pendingApproval.has('u1'), true, '无关消息不得消费审批')
@@ -70,7 +79,7 @@ test('P1-3 + P2-3 + P2-4 + P2-8: 审批编号关联、纯图片不消费、入�
   ch._handleInbound({ from: 'u1', text: '' }, { images: ['data:image/png;base64,AA=='] })
   assert.equal(ch.pendingApproval.has('u1'), true, '纯图片消息不得消费审批')
 
-  ch._handleInbound({ from: 'u1', text: '批准 1' })
+  ch._handleInbound({ from: 'u1', text: '批准 2' })
   assert.equal(await decisionPromise, 'approve')
 })
 
@@ -298,4 +307,42 @@ test('P2-6 + P2-16: sendChunkedText 共享调速器节流首片；tightenAcl 失
     assert.equal(res.ok, false)
     assert.match(res.reason, /access denied/)
   }
+})
+
+test('1.0.3 复检 #2: 默认超时提升至 15 分钟且超时后保留 resumeSince 游标接力剩余输出', async () => {
+  assert.equal(TURN_TIMEOUT_MS, 15 * 60_000)
+
+  let fakeNow = 0
+  let step = 0
+  const snapshots = [
+    // 轮 1 超时前仅产生前半段输出
+    [{ seq: 1, type: 'text_delta', data: { text: '前半段' } }],
+    // 轮 1 超时后 serve 继续产生后半段输出并完成
+    [
+      { seq: 1, type: 'text_delta', data: { text: '前半段' } },
+      { seq: 2, type: 'text_delta', data: { text: '后半段' } },
+      { seq: 3, type: 'turn_complete', data: { isFinal: true } },
+    ],
+  ]
+  const runTurn = createTurnRunner({
+    client: { events: async () => snapshots[Math.min(step, snapshots.length - 1)] },
+    now: () => fakeNow,
+    sleep: async (ms) => { fakeNow += ms },
+    terminalTimeoutMs: 500,
+    pollMs: 600,
+    initialPollMs: 600,
+  })
+
+  const sent1 = []
+  const r1 = await runTurn('s1', 'u1', async (_c, t) => sent1.push(t), [])
+  assert.equal(r1.terminal, 'timeout')
+  assert.deepEqual(sent1, ['前半段'])
+  assert.ok(Array.isArray(r1.resumeSince) && r1.resumeSince.length === 1)
+
+  // 用 r1.resumeSince 接力，不重复发送「前半段」，只投递剩余「后半段」
+  step = 1
+  const sent2 = []
+  const r2 = await runTurn('s1', 'u1', async (_c, t) => sent2.push(t), r1.resumeSince)
+  assert.equal(r2.terminal, 'turn_complete')
+  assert.deepEqual(sent2, ['后半段'])
 })

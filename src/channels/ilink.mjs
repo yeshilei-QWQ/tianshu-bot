@@ -194,11 +194,17 @@ export class IlinkChannel extends Channel {
   }
 
   _parseApproval(text) {
-    // fail-closed：只有明确的「批准」词才放行，其余（含超时/缺省/否定句）一律 reject。
-    // 支持常见中英文同意表达（含语气尾字如 好的/好吧/行吧/可以的/没问题/ok/sure），
-    // 同时防止「好像不对」「对不起不行」「可以取消吗」「yuck」等前缀误批准（P2-8）。
+    // fail-closed：只有明确、无保留的「批准」表达才放行，其余一律 reject。
+    // 1. 含问号（疑问句如「没问题吧？」「可以吗？」）一律拒绝；
+    // 2. 含否定/保留/转折词（如「行，先别执行」「批准 1，但是先别删」「好，不过先等一下」）一律拒绝；
+    // 3. 通过前两道闸门后，再匹配句首锚定的中英文同意词。
     const s = String(text ?? '').trim()
-    return /^(?:(?:y|yes|approve|ok|okay|sure)(?:$|[，。！？、,.!?\s])|(?:同意|批准|可以|没问题|没错|行|好|对|嗯|是)(?:的|吧|呀|啊|哦|喔|嘛|了|哒)?(?:$|[，。！？、,.!?\s]))/i.test(s)
+    if (!s) return 'reject'
+    if (/[?？]/.test(s)) return 'reject'
+    if (/(?:先别|别|不要|先不|不行|不可|不能|不同意|不批|拒绝|取消|算了|暂停|停止|等一下|等等|稍等|但是|不过|除非)|\b(?:no|not|don't|dont|never|cancel|reject|deny|stop|wait|hold|but|however|except)\b/i.test(s)) {
+      return 'reject'
+    }
+    return /^(?:(?:y|yes|approve|ok|okay|sure)(?:$|[，。！、,.!\s])|(?:同意|批准|可以|没问题|没错|行|好|对|嗯|是)(?:的|吧|呀|啊|哦|喔|嘛|了|哒)?(?:$|[，。！、,.!\s]))/i.test(s)
       ? 'approve'
       : 'reject'
   }

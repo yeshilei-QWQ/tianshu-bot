@@ -13,7 +13,7 @@
     "minIntervalMs": 60000
   },
   "turn": {
-    "terminalTimeoutMs": 600000
+    "terminalTimeoutMs": 900000
   },
   "workspaces": {
     "list": [],
