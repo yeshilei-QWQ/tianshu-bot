@@ -1,15 +1,11 @@
-// bridge.mjs — 桥的**库入口**（CLI 与 harness 插件共用）
+// bridge.mjs — 桥的核心库入口（独立进程与 TPI 插件共用）
 //
-// 为什么单独抽出来：桥有两种宿主形态——
-//   1. 独立进程（`node src/main.mjs`）——CLI 入口
-//   2. harness 插件（`plugin/index.js`）——在 tianshu 进程内被 import
-// 两边的接线（通道装配 / 一轮消息编排 / 会话映射 / 命令层）必须**只有一份**，
-// 否则 runTurn 那类承载不变量（isTurnTerminal、静默判定、进度节流）的逻辑会漂移。
-//
-// 与 main.mjs 的分工：main.mjs 只管「进程侧的事」——读 argv、打印、失败退出码；
-// 本模块只管「接线与生命周期」，不碰 process.exit、不读 process.argv。
+// 接线逻辑（通道装配 / 一轮消息编排 / 会话映射 / 命令层）集中在一处，
+// 防止 runTurn 的终态判定、静默判定与进度节流等不变量发生漂移。
+// 本模块只管接线与生命周期，不碰 process.exit、不直接解析 CLI 参数。
 
 import { readFileSync, existsSync, writeFileSync, unlinkSync, mkdirSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
 import { join, dirname, isAbsolute, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { TianshuClient } from './core/tianshu-client.mjs'
@@ -19,7 +15,6 @@ import { resolveWorkspaceConfig } from './core/workspaces.mjs'
 import { createCommandHandler, isCommand } from './commands.mjs'
 import { makeRegistry } from './core/channels.mjs'
 import { CliChannel } from './channels/cli.mjs'
-import { AcpChannel } from './channels/acp.mjs'
 import { QqChannel } from './channels/qq.mjs'
 import { IlinkChannel } from './channels/ilink.mjs'
 import { resolveApprovalMode } from './approvals.mjs'
@@ -143,6 +138,28 @@ export function parseLock(raw) {
 }
 
 /**
+ * 获取指定 pid 的启动时间（毫秒时间戳），用于识别 Windows pid 复用（P2-5）。
+ * 仅在锁文件已存在且 holder pid 存活时才被调用，正常无锁启动零开销。
+ */
+export function defaultGetProcessStartTime(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return null
+  if (process.platform === 'win32') {
+    try {
+      const out = execFileSync(
+        'powershell',
+        ['-NoProfile', '-Command', `(Get-Process -Id ${pid} -ErrorAction Stop).StartTime.ToUniversalTime().ToString('o')`],
+        { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true, timeout: 3000 },
+      ).trim()
+      const ms = Date.parse(out)
+      return Number.isFinite(ms) ? ms : null
+    } catch {
+      return null
+    }
+  }
+  return null
+}
+
+/**
  * 抢单例锁。返回 `{ ok: true }` 或 `{ ok: false, holderPid }`。
  *
  * 为什么必须有它：桌面端 sidecar、bot 的 serve、TUI **共用一个 home**，插件会被
@@ -155,7 +172,7 @@ export function acquireLock(
   {
     pid = process.pid,
     isAlive = isPidAlive,
-    getProcessStartTime,
+    getProcessStartTime = defaultGetProcessStartTime,
     maxStartSkewMs = 5000,
     now = Date.now,
     uptimeMs = () => process.uptime() * 1000,
@@ -259,6 +276,7 @@ export function createTurnRunner({
       if (typeof e.seq === 'number' && e.seq > maxBeforeSeq) maxBeforeSeq = e.seq
     }
     const seen = new Set(beforeKeys)
+    let prevRawEvents = Array.isArray(since) ? since.map((e) => JSON.stringify(e)) : []
     const deadline = now() + terminalTimeoutMs
     let lastEmittedAt = now()
     let currentPollMs = Math.min(initialPollMs, pollMs)
@@ -293,9 +311,22 @@ export function createTurnRunner({
 
     while (now() < deadline) {
       const events = await client.events(sessionId)
-      const isCumulativeSnapshot = events.some((e) => (e.seq != null || e.ts != null) && seen.has(eventKey(e)))
-      const fresh = events.filter((e) => !seen.has(eventKey(e)))
-      for (const e of fresh) seen.add(eventKey(e))
+      const hasStableKeys = events.some((e) => e.seq != null || e.ts != null)
+      let isCumulativeSnapshot = false
+      let fresh
+      if (hasStableKeys) {
+        isCumulativeSnapshot = events.some((e) => (e.seq != null || e.ts != null) && seen.has(eventKey(e)))
+        fresh = events.filter((e) => !seen.has(eventKey(e)))
+        for (const e of fresh) seen.add(eventKey(e))
+      } else {
+        // 无 seq/ts 时不能用 JSON.stringify 跨轮去重，否则内容相同的重复分片（如连续「的」）
+        // 会被判为已见而丢字（P2-23）。改为按快照前缀对齐切片；非累积增量则整批视为新事件。
+        const rawNow = events.map((e) => JSON.stringify(e))
+        const isPrefix = rawNow.length >= prevRawEvents.length
+          && prevRawEvents.every((s, idx) => rawNow[idx] === s)
+        fresh = isPrefix ? events.slice(prevRawEvents.length) : events
+        prevRawEvents = rawNow
+      }
       if (isCumulativeSnapshot) {
         // 新版 serve 在流式输出期间会把多个小 text_delta 原地合并折叠成新 seq，
         // 确认是累积快照时直接从当前快照重算本轮 buffer，避免旧碎片与折叠事件重复累加。
@@ -372,10 +403,13 @@ export function createTurnRunner({
 
 /** 建通道注册表（按 config.channels[].enabled 装配）。导出便于单测。 */
 export function buildRegistry(config, { ilinkCreds, botAgent = 'Tianshu Weixin Channel' } = {}) {
+  // 未实现的 ACP 通道直接拒绝装配，防止与 cli 抢 stdin 并在首条回复时抛 not implemented（P2-19）。
+  if (config.channels?.acp?.enabled) {
+    throw new Error('ACP 通道尚未实现，请将 config.channels.acp.enabled 设为 false')
+  }
   const registry = makeRegistry()
   const factories = {
     cli: () => new CliChannel(),
-    acp: () => new AcpChannel(),
     qq: () => new QqChannel(),
     ilink: () => {
       const ilinkCfg = config.channels?.ilink ?? {}
@@ -411,6 +445,7 @@ export async function startBridge({
   registry: injectedRegistry,
   onLog = () => {},
   singleInstance = true,
+  isWorker = false,
   argv = [],
   env = process.env,
   lockPath: lockPathOverride,
@@ -439,8 +474,12 @@ export async function startBridge({
       if (singleInstance) releaseLock(lockPath)
       return { ok: false, reason: 'no-serve-target' }
     }
-    const client = injectedClient ?? new TianshuClient({ baseUrl: target.baseUrl, token: target.token })
-    const store = new ChatSessionStore(join(stateDir, 'chat-sessions.jsonl'))
+    const client = injectedClient ?? new TianshuClient({
+      baseUrl: target.baseUrl,
+      token: target.token,
+      allowInsecureHttp: Boolean(config.serve?.allowInsecureHttp),
+    })
+    const store = new ChatSessionStore(join(stateDir, 'chat-sessions.jsonl'), { readOnly: isWorker })
     // iLink 凭据目录：优先 config.channels.ilink.stateDir，缺省落到**顶层 stateDir**
     // （而非 ~/.dsh 或 undefined）——桥的所有状态本该在一处，且配置里漏写
     // channels.ilink.stateDir 时不该改变行为，更不该崩。
@@ -452,7 +491,7 @@ export async function startBridge({
     // 任何能发消息给 bot 的账号都能让 agent 无确认地执行写类工具（ISSUES P0-2）。
     const policy = config.approvals?.policy ?? 'ask'
     const approvalMode = resolveApprovalMode(policy)
-    const audit = createAuditLogger(join(stateDir, 'audit.jsonl'))
+    const audit = isWorker ? null : createAuditLogger(join(stateDir, 'audit.jsonl'))
 
     const handleCommand = createCommandHandler({
       client,
@@ -480,7 +519,7 @@ export async function startBridge({
       ch.setHandler(async (chatId, text, extra) => {
         try {
           const images = Array.isArray(extra?.images) && extra.images.length > 0 ? extra.images : undefined
-          audit.logInbound({
+          audit?.logInbound({
             channel: ch.id,
             chatId,
             text,

@@ -13,9 +13,34 @@
 export const DEFAULT_TIMEOUT_MS = 15_000
 export const PROMPT_TIMEOUT_MS = 30_000
 
+const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]'])
+
+/**
+ * 校验 serve.baseUrl 安全性（P2-21）：
+ * 仅允许 `https:`，或回环地址上的 `http:`（127.0.0.1 / localhost / ::1），
+ * 防止 Bearer token 与会话正文经明文 HTTP 过网。
+ */
+export function validateServeBaseUrl(baseUrl, { allowInsecureHttp = false } = {}) {
+  let u
+  try {
+    u = new URL(String(baseUrl ?? '').trim())
+  } catch {
+    throw new Error(`无效的 serve.baseUrl：${baseUrl}`)
+  }
+  if (u.protocol === 'https:') return u.toString().replace(/\/$/, '')
+  if (u.protocol === 'http:') {
+    const host = u.hostname.toLowerCase()
+    if (LOOPBACK_HOSTS.has(host) || allowInsecureHttp) {
+      return u.toString().replace(/\/$/, '')
+    }
+    throw new Error(`拒绝不安全的明文 serve.baseUrl（${u.origin}）：非回环地址必须使用 https://，防止 Bearer token 明文泄露`)
+  }
+  throw new Error(`不支持的 serve.baseUrl 协议：${u.protocol}（仅支持 http://127.0.0.1 或 https://）`)
+}
+
 export class TianshuClient {
-  constructor({ baseUrl, token, fetchImpl = fetch }) {
-    this.baseUrl = baseUrl.replace(/\/$/, '')
+  constructor({ baseUrl, token, fetchImpl = fetch, allowInsecureHttp = false }) {
+    this.baseUrl = validateServeBaseUrl(baseUrl, { allowInsecureHttp })
     this.token = token
     this.fetch = fetchImpl
   }

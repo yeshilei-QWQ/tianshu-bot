@@ -43,6 +43,8 @@ const state = {
   reason: '',
   bridge: null,
   creds: null,
+  allowedUsers: [],
+  lastInboundFrom: '',
   inbox,
   lastInboundAt: 0,
   lastOutboundAt: 0,
@@ -102,6 +104,9 @@ async function bootstrap() {
   // 独立 CLI 形态由 startBridge 内部加锁，而插件必须在读凭据/判 unbound 前提前抢锁，
   // 因此后续传 singleInstance: false 给 startBridge 避免二次加锁，并由插件统一释放。
   const lockPath = join(absFromRoot(config.stateDir ?? './.state'), 'bridge.lock')
+  state.allowedUsers = Array.isArray(config.channels?.ilink?.allowedUsers)
+    ? config.channels.ilink.allowedUsers.map(String)
+    : []
   const got = acquireLock(lockPath)
   if (!got.ok) {
     state.mode = 'idle'
@@ -122,6 +127,7 @@ async function bootstrap() {
     )
     state.creds = creds
     if (!creds.loadCredentials()?.bot_token) {
+      releaseLock(lockPath)
       state.mode = 'unbound'
       state.reason = 'not-bound'
       note('未绑定微信：先在仓库目录跑 `node bin/ilink-login.mjs` 扫码')
@@ -133,7 +139,7 @@ async function bootstrap() {
     // startBridge 抛错（例如通道启动失败）时不应释放锁或退成 idle，而应回落工具模式。
     let handle
     try {
-      handle = await startBridge({ config, singleInstance: false, lockPath })
+      handle = await startBridge({ config, singleInstance: false, lockPath, argv: process.argv })
     } catch (err) {
       noteError(err)
       handle = { ok: false, reason: `bridge-error: ${err?.message ?? err}` }
@@ -245,7 +251,7 @@ export const tools = [
         }
       }
       const body = taken
-        .map((m) => `[${new Date(m.at).toLocaleTimeString()}] ${m.from}\n${m.text}`)
+        .map((m) => `[${new Date(m.at).toLocaleTimeString()}] ${maskId(m.from)}\n${m.text}`)
         .join('\n---\n')
       return { content: `取到 ${taken.length} 条：\n\n${body}` }
     },
@@ -279,6 +285,9 @@ export const tools = [
       const to = String(params?.to ?? '').trim() || lastInboundFrom()
       if (!to) {
         return { content: '未发送：没有收信人。请显式传 to（或先用 wechat_inbox 取一次消息）。', isError: true }
+      }
+      if (!state.allowedUsers.some((u) => String(u) === String(to))) {
+        return { content: `未发送：收信人 ${maskId(to)} 不在白名单（channels.ilink.allowedUsers）内。`, isError: true }
       }
 
       try {

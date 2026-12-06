@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "description": "Tianshu chat bridge: IM channels (WeChat ClawBot/iLink, QQ) to rivet serve",
-  "engines": { "node": ">=20.0.0" },
+  "engines": { "node": ">=20.3.0" },
   "scripts": {
     "start": "node src/main.mjs --config config.local.json",
     "smoke": "node src/smoke.mjs --config config.local.json",
@@ -26,7 +26,7 @@
       { "name": "wechat_inbox", "description": "取走缓冲中的微信入站消息" },
       { "name": "wechat_send", "description": "主动发一条微信消息（需确认）" }
     ],
-    "permissions": { "fs": true, "net": true, "shell": false },
+    "permissions": { "fs": true, "net": true, "shell": true },
     "minCoreVersion": ">=3.21.0"
   },
   "license": "Apache-2.0"

@@ -11,10 +11,11 @@ export const DEFAULT_COMPACT_THRESHOLD = 200
 export class ChatSessionStore {
   #appends = 0
 
-  constructor(file, { compactThreshold = DEFAULT_COMPACT_THRESHOLD } = {}) {
+  constructor(file, { compactThreshold = DEFAULT_COMPACT_THRESHOLD, readOnly = false } = {}) {
     this.file = file
     this.compactThreshold = compactThreshold
-    this.map = new Map() // chatId -> { sessionId?, cwd? }
+    this.readOnly = Boolean(readOnly)
+    this.map = new Map() // chatId -> { sessionId?, cwd?, owned?: Set<string> }
     if (file && existsSync(file)) {
       for (const line of readFileSync(file, 'utf8').split('\n')) {
         if (!line.trim()) continue
@@ -31,9 +32,18 @@ export class ChatSessionStore {
     if (!chatId) return
     if (rec.deleted) { this.map.delete(chatId); return }
     const cur = this.map.get(chatId) ?? {}
+    if (!cur.owned) cur.owned = new Set()
+    if (Array.isArray(rec.owned)) {
+      for (const sid of rec.owned) {
+        if (typeof sid === 'string' && sid) cur.owned.add(sid)
+      }
+    }
     if ('sessionId' in rec) {
       if (rec.sessionId === null) delete cur.sessionId
-      else cur.sessionId = rec.sessionId
+      else {
+        cur.sessionId = rec.sessionId
+        if (typeof rec.sessionId === 'string' && rec.sessionId) cur.owned.add(rec.sessionId)
+      }
     }
     if ('cwd' in rec) {
       if (rec.cwd === null) delete cur.cwd
@@ -43,7 +53,7 @@ export class ChatSessionStore {
   }
 
   #persist(chatId, patch) {
-    if (!this.file) return
+    if (!this.file || this.readOnly) return
     mkdirSync(dirname(this.file), { recursive: true })
     writeFileSync(this.file, JSON.stringify({ chatId, ...patch }) + '\n', { flag: 'a' })
     this.#appends += 1
@@ -57,14 +67,15 @@ export class ChatSessionStore {
    * 使用临时文件 + rename 原子替换。
    */
   compact() {
-    if (!this.file) return
+    if (!this.file || this.readOnly) return
     mkdirSync(dirname(this.file), { recursive: true })
     const lines = []
     for (const [chatId, rec] of this.map.entries()) {
       const entry = { chatId }
       if (rec.sessionId !== undefined) entry.sessionId = rec.sessionId
       if (rec.cwd !== undefined) entry.cwd = rec.cwd
-      if ('sessionId' in entry || 'cwd' in entry) {
+      if (rec.owned && rec.owned.size > 0) entry.owned = [...rec.owned]
+      if ('sessionId' in entry || 'cwd' in entry || 'owned' in entry) {
         lines.push(JSON.stringify(entry))
       }
     }
@@ -78,12 +89,29 @@ export class ChatSessionStore {
   /** 当前绑定的天枢会话 id（兼容旧 API）。 */
   get(chatId) { return this.map.get(chatId)?.sessionId }
 
-  /** 绑定会话 id（兼容旧 API）。 */
+  /** 绑定会话 id（兼容旧 API），同时记录归属供 /list 与 /use 校验（P1-5）。 */
   set(chatId, sessionId) {
     const rec = this.map.get(chatId) ?? {}
+    if (!rec.owned) rec.owned = new Set()
     rec.sessionId = sessionId
+    if (typeof sessionId === 'string' && sessionId) rec.owned.add(sessionId)
     this.map.set(chatId, rec)
     this.#persist(chatId, { sessionId })
+  }
+
+  /** 判断 sessionId 是否归属于指定 chatId（P1-5）。 */
+  ownsSession(chatId, sessionId) {
+    if (!chatId || !sessionId) return false
+    const rec = this.map.get(chatId)
+    if (!rec) return false
+    if (rec.sessionId === sessionId) return true
+    return Boolean(rec.owned?.has(sessionId))
+  }
+
+  /** 返回该 chatId 归属的全部会话 id 列表。 */
+  getOwnedSessions(chatId) {
+    const rec = this.map.get(chatId)
+    return rec?.owned ? [...rec.owned] : []
   }
 
   /** 当前工作区（会话 cwd）。 */

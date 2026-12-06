@@ -3,10 +3,11 @@
 // 天枢 serve 没有独立的 workspace 概念：会话的 cwd 就是工作区（会话内所有文件
 // 操作都被 scope 到 rec.cwd）。所以「绑定/切换工作区」= 决定新会话用哪个 cwd。
 //
-// 交互以**指定路径**为主（`/ws C:/proj/x`）。安全阀是可选的：配置了
-// `workspaces.allowedRoots` 才做白名单限制，不配则允许任意存在的目录——这样
-// 既能随手切，也能在需要时上锁。
-import { statSync, existsSync } from 'node:fs'
+// 安全默认（P1-6 / P1-7 / P2-14）：
+//   - allowedRoots 缺省为空时 fail-closed 拒绝切换，防止微信侧切换到系统目录；
+//   - 校验前用 realpathSync 解析真实路径，防止 junction / symlink 绕过 allowedRoots；
+//   - Windows 盘符根（如 D:/）归一化保留反斜杠（D:\），避免退化成裸 D:（per-drive CWD）。
+import { statSync, existsSync, realpathSync } from 'node:fs'
 import { resolve as pathResolve, normalize, sep } from 'node:path'
 
 /** 从配置解析工作区设置：{ aliases: Map<name,cwd>, allowedRoots: string[] }。 */
@@ -23,20 +24,24 @@ export function resolveWorkspaceConfig(cfg = {}) {
   return { aliases, allowedRoots }
 }
 
-/** 归一化路径：去掉结尾分隔符，统一分隔符，供比较用。 */
+/** 归一化路径：去掉非根目录的结尾分隔符；Windows 盘符根保留 `\`（避免裸 `D:`，P2-14）。 */
 export function norm(p) {
-  return normalize(pathResolve(String(p).trim())).replace(/[\\/]+$/, '') || pathResolve('/')
+  const trimmed = String(p).trim()
+  const resolved = normalize(pathResolve(trimmed))
+  const stripped = resolved.replace(/[\\/]+$/, '')
+  if (!stripped) return pathResolve('/')
+  if (/^[A-Za-z]:$/.test(stripped)) return `${stripped}\\`
+  return stripped
 }
 
 /** candidate 是否在 root 之内（含 root 自身）。 */
 export function isInside(candidate, root) {
-  // Windows 路径大小写不敏感，但 norm() 只做 resolve 不统一大小写，
-  // 资源管理器复制出的小写盘符会被误拒（ISSUES P1-8）。仅 win32 降级比较，
-  // 其它平台保持大小写敏感；越权方向（C:/projX 对 C:/proj）仍然拒绝。
+  // Windows 路径大小写不敏感，仅 win32 降级比较；越权方向（C:/projX 对 C:/proj）仍然拒绝。
   const win = process.platform === 'win32'
   const c = win ? norm(candidate).toLowerCase() : norm(candidate)
   const r = win ? norm(root).toLowerCase() : norm(root)
   if (c === r) return true
+  if (r.endsWith(sep) || r.endsWith('/')) return c.startsWith(r)
   return c.startsWith(r + sep) || c.startsWith(r + '/')
 }
 
@@ -49,23 +54,37 @@ export function resolveWorkspace(input, { aliases = new Map(), allowedRoots = []
   const isDir = deps.isDirectory ?? ((p) => {
     try { return statSync(p).isDirectory() } catch { return false }
   })
+  const realpath = deps.realpathSync ?? ((p) => {
+    try { return realpathSync(p) } catch { return p }
+  })
 
   const raw = String(input ?? '').trim()
   if (!raw) return { ok: false, error: '用法：/ws <路径>（或 /ws 看可用工作区）' }
 
+  // fail-closed：未配置 allowedRoots 时拒绝任意目录切换（P1-6）。
+  if (!Array.isArray(allowedRoots) || allowedRoots.length === 0) {
+    return {
+      ok: false,
+      error: '未配置允许的工作区根（workspaces.allowedRoots 为空），出于安全默认拒绝切换；请在配置中显式填入允许的根目录。',
+    }
+  }
+
   const target = aliases.has(raw) ? aliases.get(raw) : raw
-  const cwd = norm(target)
+  const candidate = norm(target)
 
-  if (!exists(cwd)) return { ok: false, error: `路径不存在：${cwd}` }
-  if (!isDir(cwd)) return { ok: false, error: `不是目录：${cwd}` }
+  if (!exists(candidate)) return { ok: false, error: `路径不存在：${candidate}` }
+  if (!isDir(candidate)) return { ok: false, error: `不是目录：${candidate}` }
 
-  if (allowedRoots.length > 0 && !allowedRoots.some((root) => isInside(cwd, root))) {
+  // 解析真实路径，防止 junction / symlink 跳出 allowedRoots（P1-7）。
+  const realCwd = norm(realpath(candidate))
+  const realRoots = allowedRoots.map((root) => norm(realpath(root)))
+  if (!realRoots.some((root) => isInside(realCwd, root))) {
     return {
       ok: false,
       error: `该路径不在允许的工作区根内（allowedRoots）：${allowedRoots.join('、')}`,
     }
   }
-  return { ok: true, cwd }
+  return { ok: true, cwd: realCwd }
 }
 
 /** 把工作区设置渲染成给 IM 的文字清单。 */

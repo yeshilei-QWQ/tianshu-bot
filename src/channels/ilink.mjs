@@ -54,7 +54,8 @@ export class IlinkChannel extends Channel {
     // 微信账号不是身份凭证——谁能给 bot 发消息，谁就能驱动 agent 在本机跑命令。
     // 所以默认必须是「没人被允许」，由用户在 config 里显式填入自己的 chatId。
     this.allowedUsers = Array.isArray(allowedUsers) ? allowedUsers.map(String) : []
-    this.pendingApproval = new Map() // chatId -> { resolve, timer }
+    this.pendingApproval = new Map() // chatId -> { resolve, timer, seq }
+    this._approvalSeq = 0
     this.contextTokens = new Map() // chatId -> 最近一条入站消息的 context_token（回复时回传）
     this.lastSendAt = 0
     this.sendQueue = Promise.resolve()
@@ -103,6 +104,15 @@ export class IlinkChannel extends Channel {
           baseUrl: this.cred.baseurl, token: this.cred.bot_token,
           buf, botAgent: this.botAgent, signal: this.abort.signal,
         })
+        // 检查业务返回码：token 失效或会话过期时 iLink 返回 HTTP 200 + ret != 0，
+        // 不能静默忽略空转，必须抛出进入退避重试与错误上报（P1-10）。
+        const ret = resp?.ret ?? 0
+        if (ret !== 0) {
+          throw new ilink.ILinkError(`getupdates ret=${ret} errmsg=${resp?.errmsg ?? ''}`, {
+            ret,
+            errmsg: resp?.errmsg,
+          })
+        }
         attempt = 0 // 任意一次长轮询成功立即复位退避计数（P2-3）
         buf = resp.get_updates_buf ?? buf
         this.creds.saveBuf(buf)
@@ -123,6 +133,10 @@ export class IlinkChannel extends Channel {
             } catch (err) {
               console.warn(`[ilink] 图片处理失败 from=${maskId(m.from)}：${err?.message ?? err}`)
               this.sendText(m.from, `[桥] 图片处理失败：${err?.message ?? err}`).catch(() => {})
+              // 若同一条消息里还带有文字或语音转写，保留文本继续送入 agent，不连带丢弃（P2-15）。
+              if (m.text || m.voiceText) {
+                this._handleInbound({ ...m, image: null }, { images: [] })
+              }
             }
             continue
           }
@@ -142,6 +156,8 @@ export class IlinkChannel extends Channel {
   }
 
   _handleInbound(m, extra) {
+    // 持有共享状态（contextTokens / pendingApproval）的入口自身必须做白名单守卫（P2-4）。
+    if (!m?.from || !this._isAllowed(m.from)) return
     const rawPrompt = (m.text || '').trim() + (m.voiceText ? (m.text ? '\n' : '') + m.voiceText.trim() : '')
     const hasImages = Array.isArray(extra?.images) && extra.images.length > 0
     const prompt = rawPrompt || (hasImages ? '请查看用户发送的图片' : '')
@@ -149,9 +165,23 @@ export class IlinkChannel extends Channel {
     console.log(`[ilink] 入站 from=${maskId(m.from)} hasCtx=${Boolean(m.contextToken)} textLen=${prompt.length}${hasImages ? ` images=${extra.images.length}` : ''}`)
     const pending = this.pendingApproval.get(m.from)
     if (pending) {
+      // 纯图片消息不参与审批应答（P2-3）。
+      if (!rawPrompt && hasImages) {
+        this.sendText(m.from, `[桥] 当前有待审批请求 #${pending.seq}，请回复「批准 ${pending.seq}」或「拒绝 ${pending.seq}」（图片消息不会应答审批）。`).catch(() => {})
+        return
+      }
+      // 审批应答必须包含对应的审批编号，无关消息不消费审批（P1-3）。
+      const seqPattern = new RegExp(`(?<!\\d)#?${pending.seq}(?!\\d)`)
+      if (pending.seq != null && !seqPattern.test(rawPrompt)) {
+        this.sendText(m.from, `[桥] 当前有待审批请求 #${pending.seq}，请回复「批准 ${pending.seq}」或「拒绝 ${pending.seq}」；该消息未消费审批。`).catch(() => {})
+        return
+      }
+      const cleaned = pending.seq != null
+        ? rawPrompt.replace(new RegExp(`(?:#?\\s*${pending.seq}\\s*号?)`, 'g'), ' ').trim()
+        : rawPrompt
       clearTimeout(pending.timer)
       this.pendingApproval.delete(m.from)
-      pending.resolve(this._parseApproval(prompt))
+      pending.resolve(this._parseApproval(cleaned))
       return
     }
     if (hasImages) {
@@ -164,11 +194,11 @@ export class IlinkChannel extends Channel {
   }
 
   _parseApproval(text) {
-    // fail-closed：只有明确的「批准」词才放行，其余（含超时/缺省）一律 reject。
-    // 英文批准词保留 `\b` 词边界，防止 "you cannot"/"yuck"/"yet no" 误批准；
-    // 中文字符不构成 ASCII word char，改为要求整句结束或后接中英文标点/空白，
-    // 防止 "好像不对"/"对不起不行"/"可以取消吗" 误批准（ISSUES P1-1）。
-    return /^((?:y|yes|approve)\b|(?:同意|批准|好|对|可以)(?:$|[，。！？、,.!?\s]))/i.test(String(text ?? '').trim())
+    // fail-closed：只有明确的「批准」词才放行，其余（含超时/缺省/否定句）一律 reject。
+    // 支持常见中英文同意表达（含语气尾字如 好的/好吧/行吧/可以的/没问题/ok/sure），
+    // 同时防止「好像不对」「对不起不行」「可以取消吗」「yuck」等前缀误批准（P2-8）。
+    const s = String(text ?? '').trim()
+    return /^(?:(?:y|yes|approve|ok|okay|sure)(?:$|[，。！？、,.!?\s])|(?:同意|批准|可以|没问题|没错|行|好|对|嗯|是)(?:的|吧|呀|啊|哦|喔|嘛|了|哒)?(?:$|[，。！？、,.!?\s]))/i.test(s)
       ? 'approve'
       : 'reject'
   }
@@ -196,13 +226,15 @@ export class IlinkChannel extends Channel {
   }
 
   async askQuestion(chatId, question) {
-    await this.sendText(chatId, question)
+    const seq = ++this._approvalSeq
+    const promptText = `${question}\n（审批编号 #${seq}：请回复「批准 ${seq}」或「拒绝 ${seq}」，其他消息不会消费本次审批）`
+    await this.sendText(chatId, promptText)
     return new Promise((resolve) => {
       const timer = setTimeout(() => {
         this.pendingApproval.delete(chatId)
         resolve('reject') // 超时 fail-closed（INV2）
       }, this.approvalTimeoutMs)
-      this.pendingApproval.set(chatId, { resolve, timer })
+      this.pendingApproval.set(chatId, { resolve, timer, seq })
     })
   }
 }

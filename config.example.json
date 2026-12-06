@@ -12,9 +12,12 @@
     "startAfterMs": 60000,
     "minIntervalMs": 60000
   },
+  "turn": {
+    "terminalTimeoutMs": 600000
+  },
   "workspaces": {
     "list": [],
-    "allowedRoots": []
+    "allowedRoots": ["REPLACE_WITH_ALLOWED_WORKSPACE_ROOT"]
   },
   "channels": {
     "cli": { "enabled": true },

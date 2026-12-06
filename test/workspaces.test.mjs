@@ -15,27 +15,27 @@ test('resolveWorkspaceConfig 解析别名与白名单', () => {
   assert.ok(isInside('C:/p/bot', allowedRoots[0]))
 })
 
-test('resolveWorkspace 接受绝对路径', () => {
-  const r = resolveWorkspace('C:/proj/app', {}, alwaysExists)
+test('resolveWorkspace 接受绝对路径（在 allowedRoots 内）', () => {
+  const r = resolveWorkspace('C:/proj/app', { allowedRoots: ['C:/proj'] }, alwaysExists)
   assert.equal(r.ok, true)
   assert.match(r.cwd, /proj[\\/]app$/)
 })
 
-test('resolveWorkspace 命中别名', () => {
+test('resolveWorkspace 命中别名（在 allowedRoots 内）', () => {
   const aliases = new Map([['bot', 'C:/p/bot']])
-  const r = resolveWorkspace('bot', { aliases }, alwaysExists)
+  const r = resolveWorkspace('bot', { aliases, allowedRoots: ['C:/p'] }, alwaysExists)
   assert.equal(r.ok, true)
   assert.match(r.cwd, /p[\\/]bot$/)
 })
 
 test('resolveWorkspace 路径不存在报错', () => {
-  const r = resolveWorkspace('C:/nope', {}, { existsSync: () => false, isDirectory: () => true })
+  const r = resolveWorkspace('C:/p/nope', { allowedRoots: ['C:/p'] }, { existsSync: () => false, isDirectory: () => true })
   assert.equal(r.ok, false)
   assert.match(r.error, /不存在/)
 })
 
 test('resolveWorkspace 非目录报错', () => {
-  const r = resolveWorkspace('C:/file.txt', {}, { existsSync: () => true, isDirectory: () => false })
+  const r = resolveWorkspace('C:/p/file.txt', { allowedRoots: ['C:/p'] }, { existsSync: () => true, isDirectory: () => false })
   assert.equal(r.ok, false)
   assert.match(r.error, /不是目录/)
 })
@@ -46,9 +46,10 @@ test('resolveWorkspace 空输入给用法提示', () => {
   assert.match(r.error, /用法/)
 })
 
-test('allowedRoots 为空 → 不限制', () => {
+test('allowedRoots 为空 → fail-closed 拒绝（P1-6）', () => {
   const r = resolveWorkspace('C:/anywhere/x', { allowedRoots: [] }, alwaysExists)
-  assert.equal(r.ok, true)
+  assert.equal(r.ok, false)
+  assert.match(r.error, /allowedRoots/)
 })
 
 test('allowedRoots 命中允许通过', () => {

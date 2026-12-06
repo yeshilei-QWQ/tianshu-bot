@@ -10,7 +10,7 @@
 | --- | --- | --- |
 | 天枢宿主 | 4.0.2 及以上（TPI 1.0） | 桌面端「关于」或 `rivet --version` |
 | 运行中的 serve | 本机 `127.0.0.1:<port>`，带 Bearer token | 桌面端自带 sidecar，也可 `rivet serve --port 3210` |
-| Node | ≥ 20（用到 `AbortSignal.timeout`） | `node -v` |
+| Node | ≥ 20.3（用到 `AbortSignal.timeout` / `AbortSignal.any`） | `node -v` |
 
 `serve` 的地址和 token 有两种来源，插件按这个顺序找：
 
@@ -57,7 +57,7 @@ node bin/ilink-login.mjs
 ```
 
 - 缺省把凭据写进 `~/.dsh/tianshu-ilink/credentials.json`；要换位置就传路径：`node bin/ilink-login.mjs D:/my/state`
-- 终端会打印二维码；若环境里没有二维码库，会退化成打印一个链接，用手机打开同样能扫
+- 终端会打印二维码；`bin/ilink-login.mjs` 会尝试加载可选依赖 `qrcode-generator`（发行包内不捆绑第三方依赖目录），若环境未安装该包会自动降级为打印登录链接，用手机打开同样能扫
 - 手机路径：微信 → 设置 → 插件 → ClawBot → 扫一扫
 - 成功后回写到 `credentials.json`，之后重启插件生效
 
@@ -70,9 +70,10 @@ node bin/ilink-login.mjs
 - 需要发行包经过平台审核并签名，本地目录直接装会被拒（`not an installation authorization`）
 - 安装后插件的三个工具出现在对话里，不再需要手动起进程
 
-**独立进程**（仅适用于克隆完整源码仓，不依赖插件库）
+**独立进程**（需先克隆完整源码仓，不依赖插件库）
 
 ```bash
+# 仅在克隆完整源码仓后可用（发行包内不含 src/main.mjs）
 node src/main.mjs --config config.local.json
 ```
 
@@ -88,10 +89,10 @@ node src/main.mjs --config config.local.json
 
 ## 六、换绑或换号
 
-扫码后必须**删掉 `<stateDir>/updates-buf.json`** 再启动。
-
-原因：游标里存着旧 bot 的身份，对新 bot 无效，表现为「扫码成功但发消息零响应」。
+重新扫码绑定或解绑时，工具会**自动清空 `<stateDir>/updates-buf.json`**，重启插件即可生效（若曾手工复制旧状态目录，建议确认游标已清空）。
 
 ## 七、已知限制
 
-- **Windows 下 `credentials.json` 权限收紧降级**：Windows 上 Node 的 `0o600` 文件权限位不生效，写入凭据时会调用 `icacls` 断开继承并仅授权当前用户完全控制（`/inheritance:r /grant:r <当前用户>:F`）。若因权限不足或 `icacls` 不可用等原因执行失败，会**静默降级**而不中断凭据写入；此时 `credentials.json` 的访问控制完全依赖**父目录的 ACL**，请确保凭据所在目录（`stateDir`）不对无关用户（如 `Authenticated Users`）开放读取权限。
+- **Node 版本下限**：插件清单 `tianshu.plugin.json` 仅能声明宿主版本（`engines.tianshu`），无法表达 Node 版本；本插件实际要求 **Node ≥ 20.3**（依赖 `AbortSignal.any`）。
+- **Windows 下 `credentials.json` / `updates-buf.json` 权限收紧降级**：Windows 上 Node 的 `0o600` 文件权限位不生效，写入凭据与游标时会调用 `icacls` 断开继承并仅授权当前用户完全控制（`/inheritance:r /grant:r <当前用户>:F`）。若因权限不足或 `icacls` 不可用等原因执行失败，会降级写入并上报告警，可在 `wechat_status` 中看到「凭据 ACL 未收紧（原因）」提示；此时访问控制依赖父目录 ACL，请确保 `stateDir` 不对无关用户开放读取权限。
+- **可选依赖 `qrcode-generator`**：`bin/ilink-login.mjs` 仅在生成终端字符二维码时尝试加载包外可选依赖 `qrcode-generator`；未安装时自动降级为打印链接，不影响绑定。

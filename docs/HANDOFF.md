@@ -961,3 +961,29 @@ node -e "const l=require('fs').readFileSync('.state/chat-sessions.jsonl','utf8')
   - 微信发图（259KB JPEG）下载解密并由天枢准确识图回复 438 字；
 - **本机 `v4.1.54` 本地插件安装核实**：只读查证 runtime 代码，`POST /plugins/install` 无安装分支（400/403）、`GET /plugins/installed` 硬编码 `plugins: []`，需走插件库或新版宿主；
 - **最终基线与交付**：`node --test` **270/270** 通过，四项发布校验全绿；基于 `0934172` 重打 `1.0.2` 发行包（66427B，SHA-256 `40460a33c2d5a289c5d7a55543639f4bcd362abace40c6e12023e5c20da7034e`）与证据交付包 `dist\tianshu-wechat-bridge-1.0.2-with-evidence.zip`（68136B）；临时测试进程与目录已清理干净。
+
+### 十五、2026-12-06 续 —— 1.0.2 问题清单全量本地修复（升版 1.0.3）
+
+对照合作方/审核方反馈的 `问题清单-1.0.2.md`（11 条 P1 + 24 条 P2，共 35 条），已将**全部本地可修项**在仓库内修完并升版至 `1.0.3`（尚未重新打包/推送，待确认）：
+
+- **安全与合规（P1-1 ~ P1-11 全部已修）**：
+  - `P1-1`：`tianshu.plugin.json` 与 `package.json` 权限补齐 `"shell": true`，升版 `1.0.3`；
+  - `P1-2`：`wechat_send` 出站校验 `allowedUsers`（fail-closed）；
+  - `P1-3`：`IlinkChannel` 审批问句带递增编号 `#seq`，无关消息与纯图片（`P2-3`）不再消费审批；
+  - `P1-4` / `P2-17`：`audit.mjs` 入站与出站预览统一敏感信息脱敏（`redactSecrets`），并增加 5 MiB × 3 轮转；
+  - `P1-5`：`ChatSessionStore` 记录会话归属，`/list` 与 `/use` 仅暴露/允许本 `chatId` 归属会话并校验 `allowedRoots`；
+  - `P1-6` / `P1-7` / `P2-14`：`workspaces.mjs` 缺省 `allowedRoots` 改为 fail-closed 拒绝、`realpathSync` 防 junction/symlink 绕过、Windows 盘符根 `D:/` 归一保留 `D:\`；
+  - `P1-8` / `P1-9` / `P2-11`：`downloadMediaImage` 增加微信 CDN HTTPS 域名白名单、`redirect: 'error'`、`Content-Length` 预检与流式上限读取；
+  - `P1-10`：`IlinkChannel` 与 `startInboxPoller` 检查 `getUpdates` 的 `ret !== 0` 并抛错进入退避；
+  - `P1-11`：`CliChannel` 复用同一 `readline.Interface`，审批期间独占输入不再重复投递给 `onUserMessage`。
+- **功能与稳健性（P2-1 ~ P2-24 本地部分全部已修）**：
+  - `P2-1` / `P2-6` / `P2-9` / `P2-12` / `P2-13` / `P2-18`：toolset 支持入站图片缓冲、`sendChunkedText` 共享 2s 调速器、`startInboxPoller` 指数退避（1s→30s）、`wechat_inbox` 脱敏 `chatId`、`activate` 遵循 `host.isWorker` 只读契约、`unbound` 分支释放 `bridge.lock`；
+  - `P2-2`（本地半边）：`plugin/tpi/index.mjs` 与 `plugin/index.js` 调用 `startBridge` 时透传 `argv: process.argv`；
+  - `P2-4` / `P2-8` / `P2-15`：`_handleInbound` 入口补 `_isAllowed` 守卫、`_parseApproval` 覆盖 19 个中文/英文常见同意词且 16 个负例全拒、图片下载失败保留同条文本；
+  - `P2-5` / `P2-19` / `P2-21` / `P2-22` / `P2-23`：`acquireLock` 补齐 `defaultGetProcessStartTime`、`buildRegistry` 拒绝未实现的 `acp`、`TianshuClient` 拒绝非回环明文 `http://`、`config.example.json` 暴露 `turn.terminalTimeoutMs` 与示范 `allowedRoots`、`createTurnRunner` 修复无 `seq`/`ts` 重复分片丢字；
+  - `P2-7` / `P2-10` / `P2-16` / `P2-20`：`ilink-creds.mjs` 换绑/解绑自动清空游标、`saveBuf` 同步收紧 ACL、`tightenAcl` 返回结果并在 `wechat_status` 上报告警；
+  - `P2-24` / 6.3：清理源码注释中的悬空引用，在 `SETUP.md` 写明 Node ≥ 20.3 与可选依赖 `qrcode-generator`。
+- **本地改不了（属对方 / 宿主 / 平台侧）**：
+  - 平台官方预检接口（需发布者核验 `verified: true`）与 `official_reviewed` 上架；
+  - 桌面端 sidecar 不向插件暴露 token（无 `config.local.json` 时 `P2-2` 仍需宿主侧提供连接能力或用户手配）、`v4.1.54` 宿主未实现本地插件安装分支；
+  - 平台清单 Schema `tianshu.plugin.json` 不支持 `engines.node` 字段（仅支持 `engines.tianshu`）。

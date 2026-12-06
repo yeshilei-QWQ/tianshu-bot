@@ -279,9 +279,53 @@ test('boundCredentials 读凭据抛错时不抛出异常，而是记录到 state
   }
 })
 
-test('package.json 声明了 engines.node >=20.0.0', () => {
+test('package.json 声明了 engines.node >=20.3.0', () => {
   const pkg = JSON.parse(readFileSync(join(repoRoot, 'package.json'), 'utf8'))
-  assert.equal(pkg.engines?.node, '>=20.0.0')
+  assert.equal(pkg.engines?.node, '>=20.3.0')
+})
+
+test('P2-13: host.isWorker 为真时进入 worker 只读模式，不启动后台轮询与锁', async () => {
+  const c = mod.default.activate({ isWorker: true, log: { debug() {} } })
+  assert.equal(mod.__state().mode, 'worker')
+  assert.equal(mod.__state().started, false)
+  c.dispose()
+})
+
+test('P2-18 + P1-2 + P2-12: 未绑定态释放 bridge.lock；出站白名单拒绝陌生人', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'tpi-unbound-'))
+  const cfgPath = join(dir, 'config.json')
+  writeFileSync(cfgPath, JSON.stringify({
+    stateDir: dir,
+    serve: {},
+    channels: { ilink: { enabled: true, stateDir: dir, allowedUsers: ['allowed-u1'] } },
+  }))
+  const prev = process.env.TIANSHU_BOT_PLUGIN_CONFIG
+  process.env.TIANSHU_BOT_PLUGIN_CONFIG = cfgPath
+  try {
+    const c = mod.default.activate({ log: { debug() {} } })
+    assert.ok(await waitFor(() => mod.__state().mode === 'unbound'))
+    assert.equal(existsSync(join(dir, 'bridge.lock')), false, 'unbound 状态必须释放锁')
+    c.dispose()
+
+    // P1-2: 已绑定时 wechat_send 拒绝不在 allowedUsers 内的收信人
+    mod.__setDeps({
+      createIlinkStore: () => ({ loadCredentials: () => ({ bot_token: 'T', baseurl: 'https://x' }) }),
+      startBridge: async () => ({ ok: false, reason: 'no-serve-target' }),
+      startInboxPoller: async () => {},
+    })
+    const c2 = mod.default.activate({ log: { debug() {} } })
+    assert.ok(await waitFor(() => mod.__state().mode === 'toolset'))
+    const sendTool = c2.tools.find((t) => t.name === 'wechat_send')
+    const blocked = await sendTool.execute({ args: { to: 'stranger-999', text: 'hi' } })
+    assert.equal(blocked.isError, true)
+    assert.match(blocked.content, /不在白名单/)
+    c2.dispose()
+  } finally {
+    mod.__setDeps()
+    if (prev === undefined) delete process.env.TIANSHU_BOT_PLUGIN_CONFIG
+    else process.env.TIANSHU_BOT_PLUGIN_CONFIG = prev
+    rmSync(dir, { recursive: true, force: true })
+  }
 })
 
 test('清理', () => {

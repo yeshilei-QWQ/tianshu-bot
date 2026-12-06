@@ -153,14 +153,14 @@ test('downloadMediaImage 超过 maxBytes 或非图片格式时拒绝', async () 
   const pngBuf = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
   await assert.rejects(
     () => downloadMediaImage(
-      { full_url: 'https://cdn.example/img' },
+      { full_url: 'https://novac2c.cdn.weixin.qq.com/c2c/img' },
       { maxBytes: 4, fetchImpl: async () => ({ ok: true, status: 200, arrayBuffer: async () => pngBuf }) },
     ),
     /体积超限/,
   )
   await assert.rejects(
     () => downloadMediaImage(
-      { full_url: 'https://cdn.example/notimg' },
+      { full_url: 'https://novac2c.cdn.weixin.qq.com/c2c/notimg' },
       { fetchImpl: async () => ({ ok: true, status: 200, arrayBuffer: async () => Buffer.from('plain text') }) },
     ),
     /不支持的图片格式/,

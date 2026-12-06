@@ -9,12 +9,18 @@ import {
 } from '../src/commands.mjs'
 
 function makeStore(init = {}) {
-  const m = new Map(Object.entries(init))
+  const m = new Map(Object.entries(init).map(([k, v]) => [k, { ...v, owned: new Set(v.owned ?? (v.sessionId ? [v.sessionId] : [])) }]))
   return {
     get: (c) => m.get(c)?.sessionId,
-    set: (c, s) => m.set(c, { ...(m.get(c) ?? {}), sessionId: s }),
+    set: (c, s) => {
+      const cur = m.get(c) ?? { owned: new Set() }
+      cur.sessionId = s
+      if (s) cur.owned.add(s)
+      m.set(c, cur)
+    },
+    ownsSession: (c, s) => Boolean(m.get(c)?.owned?.has(s) || m.get(c)?.sessionId === s),
     getCwd: (c) => m.get(c)?.cwd,
-    setCwd: (c, w) => m.set(c, { ...(m.get(c) ?? {}), cwd: w }),
+    setCwd: (c, w) => m.set(c, { ...(m.get(c) ?? { owned: new Set() }), cwd: w }),
     clearSession: (c) => { const r = m.get(c); if (r) delete r.sessionId },
     _raw: m,
   }
@@ -79,9 +85,8 @@ test('/ws 无参数显示当前工作区', async () => {
 })
 
 test('/ws <路径> 切换工作区', async () => {
-  const { handler, store } = mk()
-  // 用本仓根当目标路径：原用例硬编码 C:/Users/11025/tianshu-bot，换机器/换盘符就必错。
   const repoRoot = join(dirname(fileURLToPath(import.meta.url)), '..')
+  const { handler, store } = mk({ wsConfig: { aliases: new Map(), allowedRoots: [repoRoot] } })
   const { out } = await run(handler, 'u1', `/ws ${repoRoot}`)
   assert.match(out, /✓/)
   assert.match(store.getCwd('u1'), /tianshu-bot$/)
@@ -102,25 +107,33 @@ test('/new 清掉旧会话并保留工作区', async () => {
   assert.deepEqual(client.calls[0], ['abort', 'old'])
 })
 
-test('/list 渲染会话并缓存顺序供 /use 用', async () => {
+test('/list 渲染本 chatId 归属会话并缓存顺序供 /use 用', async () => {
   const sessions = [
     { id: 'aaaaaaaa1111', title: 'A', updatedAt: 100, cwd: 'C:/p', status: 'completed' },
     { id: 'bbbbbbbb2222', title: 'B', updatedAt: 200, cwd: 'C:/q', status: 'idle' },
   ]
   const cache = new Map()
-  const { handler } = mk({ sessions, listCache: cache })
+  const { handler } = mk({
+    sessions,
+    listCache: cache,
+    storeInit: { u1: { owned: ['aaaaaaaa1111', 'bbbbbbbb2222'] } },
+  })
   const { out } = await run(handler, 'u1', '/list')
   assert.match(out, /2 个/)
   assert.match(out, /B/) // 更新的在前
   assert.equal(cache.get('u1')[0].id, 'bbbbbbbb2222')
 })
 
-test('/use <序号> 接入会话并把工作区跟随过去', async () => {
+test('/use <序号> 接入归属会话并把工作区跟随过去', async () => {
   const sessions = [
     { id: 'bbbbbbbb2222', title: 'B', updatedAt: 200, cwd: 'C:/q' },
     { id: 'aaaaaaaa1111', title: 'A', updatedAt: 100, cwd: 'C:/p' },
   ]
-  const { handler, store, client } = mk({ sessions, listCache: new Map() })
+  const { handler, store, client } = mk({
+    sessions,
+    listCache: new Map(),
+    storeInit: { u1: { owned: ['aaaaaaaa1111', 'bbbbbbbb2222'] } },
+  })
   const { out } = await run(handler, 'u1', '/use 2')
   assert.match(out, /✓/)
   assert.equal(store.get('u1'), 'aaaaaaaa1111')
@@ -130,7 +143,11 @@ test('/use <序号> 接入会话并把工作区跟随过去', async () => {
 
 test('/use <id前缀> 命中唯一', async () => {
   const sessions = [{ id: 'deadbeef0001', title: 'X', updatedAt: 1, cwd: 'C:/x' }]
-  const { handler, store } = mk({ sessions, listCache: new Map() })
+  const { handler, store } = mk({
+    sessions,
+    listCache: new Map(),
+    storeInit: { u1: { owned: ['deadbeef0001'] } },
+  })
   await run(handler, 'u1', '/use deadbe')
   assert.equal(store.get('u1'), 'deadbeef0001')
 })
@@ -139,7 +156,11 @@ test('/use 前缀歧义时拒绝', async () => {
   const sessions = [
     { id: 'abc111', updatedAt: 1 }, { id: 'abc222', updatedAt: 2 },
   ]
-  const { handler, store } = mk({ sessions, listCache: new Map() })
+  const { handler, store } = mk({
+    sessions,
+    listCache: new Map(),
+    storeInit: { u1: { owned: ['abc111', 'abc222'] } },
+  })
   const { out } = await run(handler, 'u1', '/use abc')
   assert.match(out, /✗/)
   assert.match(out, /命中 2 个/)
@@ -147,7 +168,11 @@ test('/use 前缀歧义时拒绝', async () => {
 })
 
 test('/use 序号越界拒绝', async () => {
-  const { handler } = mk({ sessions: [{ id: 'x', updatedAt: 1 }], listCache: new Map() })
+  const { handler } = mk({
+    sessions: [{ id: 'x', updatedAt: 1 }],
+    listCache: new Map(),
+    storeInit: { u1: { owned: ['x'] } },
+  })
   const { out } = await run(handler, 'u1', '/use 9')
   assert.match(out, /超出范围/)
 })

@@ -229,6 +229,23 @@ export async function notifyStop({ baseUrl, token, botAgent, fetchImpl } = {}) {
 /** 微信 CDN 域名（图片/语音/文件下载），与 ilink 主站分离。 */
 export const CDN_BASE_URL = 'https://novac2c.cdn.weixin.qq.com/c2c'
 
+/** 允许的微信媒体下载主机名校验（防止 full_url 指向内网/非微信域名导致 SSRF，P2-11）。 */
+export function isAllowedMediaUrl(rawUrl) {
+  try {
+    const u = new URL(String(rawUrl ?? ''))
+    if (u.protocol !== 'https:') return false
+    const host = u.hostname.toLowerCase()
+    return (
+      host === 'novac2c.cdn.weixin.qq.com'
+      || host.endsWith('.cdn.weixin.qq.com')
+      || host === 'ilinkai.weixin.qq.com'
+      || host.endsWith('.qpic.cn')
+    )
+  } catch {
+    return false
+  }
+}
+
 /** 解析 CDN 媒体 aes_key（两种编码：base64(16 字节) 或 base64(32 位 hex 字符串)）。 */
 export function parseAesKey(aesKeyBase64) {
   const decoded = Buffer.from(aesKeyBase64 ?? '', 'base64')
@@ -265,24 +282,67 @@ export function detectImageMime(buf) {
   return null
 }
 
+/** 流式读取响应体，超过 maxBytes 立即取消读取，防止超大响应把宿主进程推入 OOM（P1-8）。 */
+async function readBoundedBuffer(res, maxBytes) {
+  const lenHeader = typeof res.headers?.get === 'function' ? res.headers.get('content-length') : null
+  if (lenHeader != null) {
+    const declared = Number(lenHeader)
+    if (Number.isFinite(declared) && declared > maxBytes) {
+      try { await res.body?.cancel?.() } catch { /* best-effort */ }
+      throw new Error(`图片体积超限（${declared} > ${maxBytes} 字节）`)
+    }
+  }
+  if (res.body && typeof res.body.getReader === 'function') {
+    const reader = res.body.getReader()
+    const chunks = []
+    let total = 0
+    try {
+      for (;;) {
+        const { done, value } = await reader.read()
+        if (done) break
+        const buf = Buffer.isBuffer(value) ? value : Buffer.from(value)
+        total += buf.length
+        if (total > maxBytes) {
+          try { await reader.cancel() } catch { /* best-effort */ }
+          throw new Error(`图片体积超限（${total} > ${maxBytes} 字节）`)
+        }
+        chunks.push(buf)
+      }
+      return Buffer.concat(chunks, total)
+    } finally {
+      try { reader.releaseLock() } catch { /* best-effort */ }
+    }
+  }
+  const rawBuf = Buffer.from(await res.arrayBuffer())
+  if (rawBuf.length > maxBytes) {
+    throw new Error(`图片体积超限（${rawBuf.length} > ${maxBytes} 字节）`)
+  }
+  return rawBuf
+}
+
 /** 从微信 CDN 下载图片并在需要时用 AES-128-ECB 解密，返回 { mime, bytes, dataUrl }。 */
 export async function downloadMediaImage(
   image,
   { fetchImpl = fetch, timeoutMs = 30_000, maxBytes = MAX_IMAGE_BYTES } = {},
 ) {
-  const url = image?.full_url
-    || (image?.encrypt_query_param
-      ? `${CDN_BASE_URL}/download?encrypted_query_param=${encodeURIComponent(image.encrypt_query_param)}`
-      : '')
+  let url = ''
+  if (image?.full_url) {
+    if (isAllowedMediaUrl(image.full_url)) {
+      url = image.full_url
+    } else if (!image?.encrypt_query_param) {
+      throw new Error('拒绝不受信任的图片下载地址（仅允许微信 CDN HTTPS 域名）')
+    }
+  }
+  if (!url && image?.encrypt_query_param) {
+    url = `${CDN_BASE_URL}/download?encrypted_query_param=${encodeURIComponent(image.encrypt_query_param)}`
+  }
   if (!url) throw new Error('缺少图片下载参数（full_url / encrypt_query_param）')
 
-  const res = await fetchImpl(url, { signal: AbortSignal.timeout(timeoutMs) })
+  // 禁止跟随重定向，防止允许域名通过 302 跳转到内网地址绕过 host 白名单（P1-9）。
+  const res = await fetchImpl(url, { signal: AbortSignal.timeout(timeoutMs), redirect: 'error' })
   if (!res.ok) throw new Error(`图片下载失败：HTTP ${res.status}`)
 
-  const rawBuf = Buffer.from(await res.arrayBuffer())
-  if (rawBuf.length > maxBytes) {
-    throw new Error(`图片体积超限（${rawBuf.length} > ${maxBytes} 字节）`)
-  }
+  const rawBuf = await readBoundedBuffer(res, maxBytes)
 
   const plainBuf = image?.aesKey ? decryptAesEcb(rawBuf, parseAesKey(image.aesKey)) : rawBuf
   if (plainBuf.length > maxBytes) {

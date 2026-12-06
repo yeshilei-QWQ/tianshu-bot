@@ -33,13 +33,18 @@ test('clearCredentials 无凭据时返回 false（幂等）', () => {
   assert.equal(store.clearCredentials(), false)
 })
 
-test('解绑不影响 updates 游标', () => {
+test('解绑与换绑同步清空 updates 游标（P2-7 / P2-20）', () => {
   const dir = tmpDir()
   const store = createStore(dir)
   store.saveCredentials({ bot_token: 'BT' })
   store.saveBuf('buf-1')
   store.clearCredentials()
-  assert.equal(store.loadBuf(), 'buf-1')
+  assert.equal(store.loadBuf(), '')
+
+  store.saveBuf('buf-2')
+  assert.equal(store.loadBuf(), 'buf-2')
+  store.saveCredentials({ bot_token: 'BT-NEW' })
+  assert.equal(store.loadBuf(), '')
 })
 
 test('坏 JSON 按无凭据处理（不抛）', () => {

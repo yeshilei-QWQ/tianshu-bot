@@ -1,15 +1,10 @@
-// plugin/tpi/index.mjs — tianshu-bot 的 TPI 1.0 插件入口
+// plugin/tpi/index.mjs — tianshu-bot 的 TPI 1.0 插件入口（`defineTianshuPlugin`）
 //
-// 与同仓 plugin/index.js 的关系：
-//   plugin/index.js   —— 天枢 3.x 的私有 harness ABI（`export const tools`）
-//   本文件             —— 天枢 4.0 的公开 TPI 1.0 ABI（`defineTianshuPlugin`）
-// 两者宿主不同、可以并存；接线逻辑都指向 src/bridge.mjs 与 src/plugin-runtime.mjs，
-// 不复制任何一条业务逻辑（bridge.mjs 抽出来的理由就是防漂移）。
+// 接线逻辑统一指向 src/bridge.mjs 与 src/plugin-runtime.mjs，避免逻辑漂移。
 //
 // 为什么是 TPI 1.0 而不是 2.0：
 //   2.0 跑在隔离子进程里——不能连本机端口（桥必须连 127.0.0.1 的 rivet serve）、
-//   只能读自己的安装目录（读不到已有的 .state 凭据）、本地目录的 2.0 插件不加载
-//   （没有本地安装测试闭环）。1.0 在宿主进程内运行，这三件事都成立。
+//   只能读自己的安装目录（读不到已有的 .state 凭据）。1.0 在宿主进程内运行，这两件事都成立。
 //
 // 必须遵守的 TPI 形状（与旧 ABI 的差异，改代码时别写回旧写法）：
 //   - 工具字段是 `inputSchema`（camelCase），不是 `input_schema`
@@ -52,10 +47,13 @@ const inbox = createInboxBuffer()
 const state = {
   started: false,
   token: 0, // 启动世代：dispose 后仍在跑的 bootstrap 靠它对账，防止锁泄漏
-  mode: null, // 'bridge' | 'toolset' | 'unbound' | 'idle' | 'starting'
+  mode: null, // 'bridge' | 'toolset' | 'unbound' | 'idle' | 'starting' | 'worker'
   reason: '',
   bridge: null,
   creds: null,
+  allowedUsers: [],
+  lastInboundFrom: '',
+  isWorker: false,
   lockPath: null,
   abort: null,
   host: null,
@@ -143,12 +141,12 @@ async function bootstrap(token) {
 
   const stateDir = absFromRoot(config.stateDir ?? './.state')
   const lockPath = join(stateDir, 'bridge.lock')
+  state.allowedUsers = Array.isArray(config.channels?.ilink?.allowedUsers)
+    ? config.channels.ilink.allowedUsers.map(String)
+    : []
 
   // 与独立进程形态共用同一把锁：iLink 游标是共享文件，多消费者会重复消费、
   // 重复回消息。抢不到就静默让位——这是正常结果，不是错误。
-  // 为什么插件在读凭据/判 unbound 前就提前加锁（而不是交给 startBridge）：
-  // 独立 CLI 形态由 startBridge 内部加锁，而插件必须先占锁再读凭据/起工具模式轮询；
-  // 传 singleInstance: false 给 startBridge 避免二次加锁，并由插件在 shutdown/失败时统一释放。
   if (!alive()) return
   const got = acquireLock(lockPath)
   if (!alive()) {
@@ -166,24 +164,31 @@ async function bootstrap(token) {
   state.lockPath = lockPath
 
   try {
-    const creds = deps.createIlinkStore(resolveIlinkStateDir(config, stateDir))
+    const creds = deps.createIlinkStore(resolveIlinkStateDir(config, stateDir), {
+      onAclWarning: (w) => noteError(new Error(`凭据 ACL 未收紧（${w.reason}）`)),
+    })
     state.creds = creds
 
-    // 没绑定就先待命：此时起桥必然失败（IlinkChannel.start 要求 bot_token），
-    // 报错对用户毫无帮助，给出"去扫码"的指引才有用。
+    // 没绑定就先待命，并立即释放单例锁以免挡住独立进程形态（P2-18）。
     if (!creds.loadCredentials()?.bot_token) {
+      releaseLock(lockPath)
+      state.lockPath = null
       state.mode = 'unbound'
       state.reason = 'not-bound'
-      note('未绑定微信：先在仓库目录跑 `node bin/ilink-login.mjs` 扫码绑定')
+      note('未绑定微信：先在插件目录跑 `node bin/ilink-login.mjs` 扫码绑定')
       return
     }
 
-    // 先试完整桥：连宿主自己的 serve → 会话是原生会话。
-    // singleInstance: false 表示复用插件前面已抢到的单例锁，由插件统一释放。
-    // startBridge 抛错（例如通道启动失败）时不应释放锁或退成 idle，而应回落工具模式。
+    // 先试完整桥：透传宿主 argv 供 resolveServeTarget 探测 `--port`（P2-2）。
     let handle
     try {
-      handle = await deps.startBridge({ config, singleInstance: false, lockPath })
+      handle = await deps.startBridge({
+        config,
+        singleInstance: false,
+        lockPath,
+        argv: process.argv,
+        isWorker: state.isWorker,
+      })
     } catch (err) {
       noteError(err)
       if (!alive()) {
@@ -214,10 +219,13 @@ async function bootstrap(token) {
       buffer: inbox,
       client: ilink,
       signal: controller.signal,
-      allowedUsers: config.channels?.ilink?.allowedUsers ?? [],
+      allowedUsers: state.allowedUsers,
       onError: noteError,
       onReject: (masked) => note(`拒绝未授权发送者 ${masked}（在 config 的 channels.ilink.allowedUsers 里加上它）`),
-      onInbound: () => { state.lastInboundAt = Date.now() },
+      onInbound: (m) => {
+        state.lastInboundAt = Date.now()
+        if (m?.from) state.lastInboundFrom = String(m.from)
+      },
     }).catch((err) => {
       if (!controller.signal.aborted) noteError(err)
     })
@@ -276,7 +284,13 @@ function lastInboundFrom() {
   for (let i = pending.length - 1; i >= 0; i--) {
     if (pending[i]?.from) return pending[i].from
   }
-  return ''
+  return state.lastInboundFrom || ''
+}
+
+function isAllowedOutbound(to) {
+  if (!Array.isArray(state.allowedUsers) || state.allowedUsers.length === 0) return false
+  const id = String(to)
+  return state.allowedUsers.some((u) => String(u) === id)
 }
 
 /** 每次 activate 新建一份工具数组，避免跨会话共享可变对象。 */
@@ -305,6 +319,10 @@ export function createTools() {
         if (state.mode === 'toolset') {
           lines.push('提示：工具模式下消息不会自动转发，用 wechat_inbox 主动取。')
         }
+        const aclWarning = state.creds?.getLastAclWarning?.()
+        if (aclWarning) {
+          lines.push(`凭据 ACL 未收紧（${aclWarning.reason}）`)
+        }
         if (state.errors.length > 0) {
           lines.push(`最近错误：${state.errors[state.errors.length - 1].message}`)
         }
@@ -315,7 +333,7 @@ export function createTools() {
     {
       name: 'wechat_inbox',
       description:
-        '取走缓冲中的微信入站消息（取走即清空）。返回每条的发信人（chatId）与正文。要回复用 wechat_send。',
+        '取走缓冲中的微信入站消息（取走即清空）。返回每条的脱敏发信人与正文（含图片摘要）。要回复用 wechat_send。',
       inputSchema: {
         type: 'object',
         properties: { limit: { type: 'number', description: '最多取几条（默认全部）' } },
@@ -333,8 +351,12 @@ export function createTools() {
               : '缓冲为空。（微信侧还没有新消息）',
           }
         }
+        // 发信人 chatId 经 maskId 脱敏后再送入 agent 上下文（P2-12）。
         const body = taken
-          .map((m) => `[${new Date(m.at).toLocaleTimeString()}] ${m.from}\n${m.text}`)
+          .map((m) => {
+            const imgTag = m.image ? `\n[图片 ${m.image.mime}, ${m.image.bytes} 字节]` : ''
+            return `[${new Date(m.at).toLocaleTimeString()}] ${maskId(m.from)}\n${m.text}${imgTag}`
+          })
           .join('\n---\n')
         return { content: `取到 ${taken.length} 条：\n\n${body}` }
       },
@@ -368,6 +390,13 @@ export function createTools() {
         const to = String(args?.to ?? '').trim() || lastInboundFrom()
         if (!to) {
           return { content: '未发送：没有收信人。请显式传 to（或先用 wechat_inbox 取一次消息）。', isError: true }
+        }
+        // 出站方向同样受白名单约束（fail-closed），防止向白名单外第三方发送消息（P1-2）。
+        if (!isAllowedOutbound(to)) {
+          return {
+            content: `未发送：收信人 ${maskId(to)} 不在白名单（channels.ilink.allowedUsers）内。`,
+            isError: true,
+          }
         }
 
         try {
@@ -406,6 +435,22 @@ export default defineTianshuPlugin({
   activate(host) {
     state.host = host
     state.activations += 1
+    // 官方 SDK 契约（P2-13）：host.isWorker 为真时，跳过用户数据写入（audit.jsonl /
+    // chat-sessions.jsonl / bridge.lock）与后台轮询，防止子会话重复写入。
+    if (host?.isWorker) {
+      state.isWorker = true
+      if (!state.started) {
+        state.mode = 'worker'
+        state.reason = 'worker-readonly'
+      }
+      return {
+        tools: createTools(),
+        dispose() {
+          state.activations = Math.max(0, state.activations - 1)
+          if (state.activations === 0) shutdown()
+        },
+      }
+    }
     ensureStarted()
 
     return {

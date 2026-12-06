@@ -1,13 +1,10 @@
-// commands.mjs — 微信里的命令层（工作区切换 + 会话管理/同步）
+// commands.mjs — 微信里的命令层（工作区切换 + 会话管理）
 //
-// 设计目标（对齐 ZCode「多端共同推进同一工作区任务」）：
-//   - 会话不是桥私有的：/list 列的是**天枢侧全部会话**（含桌面端建的），/use 能接入
-//     一个已存在会话继续推进——手机、桌面看到的是同一批任务。
-//   - 工作区 = 会话的 cwd。以**指定路径**为主（/ws <路径>），可配 allowedRoots 上锁。
-//
-// 依赖全部注入，便于单测（见 test/commands.test.mjs）。
+// 安全约束（P1-5 / P1-6）：
+//   - /list 与 /use 仅暴露并允许接入归属于本 chatId 的会话，禁止越权接管桌面端/其他项目会话；
+//   - /ws 受 workspaces.allowedRoots 约束（缺省 fail-closed）。
 
-import { resolveWorkspace, describeWorkspaces } from './core/workspaces.mjs'
+import { resolveWorkspace, describeWorkspaces, isInside } from './core/workspaces.mjs'
 
 export const COMMANDS = ['/help', '/ws', '/new', '/list', '/use', '/rename', '/del', '/status']
 
@@ -71,6 +68,16 @@ export function resolveSessionRef(ref, ordered) {
  */
 export function createCommandHandler({ client, store, wsConfig, defaultCwd, listCache = new Map(), serverCfg = {} }) {
   const currentCwd = (chatId) => store.getCwd(chatId) ?? defaultCwd
+  const isOwnedByChat = (chatId, session) => {
+    if (!session?.id) return false
+    if (typeof store.ownsSession === 'function' && store.ownsSession(chatId, session.id)) return true
+    if (store.get?.(chatId) === session.id) return true
+    if (session.title === `tianshu-bot:${chatId}`) return true
+    return false
+  }
+  const filterOwnedSessions = (chatId, sessions) => (
+    (sessions ?? []).filter((s) => isOwnedByChat(chatId, s))
+  )
 
   return async function handle({ chatId, text, send }) {
     const raw = String(text ?? '').trim()
@@ -117,7 +124,8 @@ export function createCommandHandler({ client, store, wsConfig, defaultCwd, list
           await send(chatId, `✗ 拉取会话失败：${err?.message ?? err}`)
           return true
         }
-        const sorted = [...sessions].sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0))
+        const owned = filterOwnedSessions(chatId, sessions)
+        const sorted = [...owned].sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0))
         listCache.set(chatId, sorted)
         await send(chatId, renderSessionList(sorted, store.get(chatId), n))
         return true
@@ -127,7 +135,8 @@ export function createCommandHandler({ client, store, wsConfig, defaultCwd, list
         let ordered = listCache.get(chatId)
         if (!ordered) {
           try {
-            ordered = [...(await client.listSessions())].sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0))
+            const owned = filterOwnedSessions(chatId, await client.listSessions())
+            ordered = [...owned].sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0))
             listCache.set(chatId, ordered)
           } catch (err) {
             await send(chatId, `✗ 拉取会话失败：${err?.message ?? err}`)
@@ -137,6 +146,17 @@ export function createCommandHandler({ client, store, wsConfig, defaultCwd, list
         const r = resolveSessionRef(arg, ordered)
         if (!r.ok) { await send(chatId, `✗ ${r.error}`); return true }
         const target = r.session
+        if (!isOwnedByChat(chatId, target)) {
+          await send(chatId, `✗ 拒绝接入：会话 ${shortId(target.id)} 不属于当前微信账号`)
+          return true
+        }
+        if (target.cwd && Array.isArray(wsConfig?.allowedRoots) && wsConfig.allowedRoots.length > 0) {
+          const allowed = wsConfig.allowedRoots.some((root) => isInside(target.cwd, root))
+          if (!allowed) {
+            await send(chatId, `✗ 拒绝接入：会话工作区 ${target.cwd} 不在允许的工作区根内`)
+            return true
+          }
+        }
         try {
           await client.resumeSession(target.id)
         } catch (err) {

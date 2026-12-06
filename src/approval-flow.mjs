@@ -1,5 +1,5 @@
 // approval-flow.mjs — ask/deny 审批策略的统一协调逻辑（可单测）
-// main.mjs 的 runTurn 在事件循环里命中 approval_required 时调用本模块。
+// bridge.mjs 的 runTurn 在事件循环里命中 approval_required 时调用本模块。
 // 依赖 approvals.mjs 的 describeApproval 生成脱敏描述。
 import { describeApproval } from './approvals.mjs'
 
