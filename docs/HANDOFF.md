@@ -862,7 +862,8 @@ node -e "const l=require('fs').readFileSync('.state/chat-sessions.jsonl','utf8')
 | **1.0.0** | 已于 2026-12-02 00:08 上传插件库，**待核验发布者身份**（14 天窗口）。平台那份 `source_commit=fa2fdfe`。**不要重新生成 1.0.0**，否则本地与平台记录字节不一致 |
 | **1.0.1** | 本地已生成 `dist\tianshu-wechat-bridge-1.0.1.zip`（26 文件，`source_commit=1fadbdc`），四项校验全绿，**未上传**。待发布者核验后再决定是否提交 |
 | **1.0.2** | 本地已生成 `dist\tianshu-wechat-bridge-1.0.2.zip`（28 文件，66427B，`source_commit=0934172`，`release_id=rel_tianshu_wechat_bridge_102`，SHA-256 `40460a33c2d5a289c5d7a55543639f4bcd362abace40c6e12023e5c20da7034e`），另附带证据交付包 `dist\tianshu-wechat-bridge-1.0.2-with-evidence.zip`（68136B，含 `VERIFICATION-1.0.2.md`），已被 `1.0.3` 替代 |
-| **1.0.3** | **当前最新交付包**：`dist\tianshu-wechat-bridge-1.0.3.zip`（27 文件，70728B，`source_commit=d2788d3`，`release_id=rel_tianshu_wechat_bridge_103`，`permission_digest=605d55d15c38407aaf78c12036e6a70b52a28f9c906e9a6a1a25e9e3841e21d9`，ZIP SHA-256 `3bc498e623d011e538081b8859654a6ed3aae67795ecf4b60b720761311a23c8`），四项发布校验全绿，**未上传** |
+| **1.0.3** | 本地已生成 `dist\tianshu-wechat-bridge-1.0.3.zip`（27 文件，70728B，`source_commit=d2788d3`），复检 35 条过 33 条，已被 `1.0.4` 替代 |
+| **1.0.4** | **当前最新交付包**：`dist\tianshu-wechat-bridge-1.0.4.zip`（27 文件，71120B，`source_commit=c258b11`，`release_id=rel_tianshu_wechat_bridge_104`，`permission_digest=605d55d15c38407aaf78c12036e6a70b52a28f9c906e9a6a1a25e9e3841e21d9`，ZIP SHA-256 `9e3536d099697e1641cb5c91a5d06156c0bc4bca8c96c11ebb7ce5f34ed19f3f`），四项发布校验全绿，**未上传** |
 
 发布流程与阻塞点见 `docs/publish.md`；宿主安装要求平台签名（`official/:pluginId/:version/:releaseId.zip`），本地目录装不上是设计。
 
@@ -1001,3 +1002,12 @@ node -e "const l=require('fs').readFileSync('.state/chat-sessions.jsonl','utf8')
   - 平台清单 Schema `tianshu.plugin.json` 不支持 `engines.node` 字段（仅支持 `engines.tianshu`）。
 - **文档同步**：`README.md` 已按 `1.0.3` 现状重写并推送（commit `86eddf9`，不含在发行包内；发行包自带 `SETUP.md`）。
 - **「本机能跑、审核员电脑跑不了」根因汇总**：① `P1-1` 未声明 `shell: true` 被平台权限核验拦截；② 审核员机器缺 `config.local.json` 且旧版不传 `process.argv`（`P2-2`）导致必降级 `toolset`（而 1.0.2 的 `toolset` 不支持图片 `P2-1`）；③ 未绑定态占着 `bridge.lock` 空转（`P2-18`）且换绑不清游标（`P2-7`/`P2-20`）；④ `AbortSignal.any` 要求 Node ≥ 20.3（`P2-24`）；⑤ 宿主侧 sidecar 不暴露 token 与 `v4.1.54` 不支持本地安装。
+
+### 十六、2026-12-06 晚 —— 1.0.3 复检剩余 2 条清零，升版 1.0.4
+
+审核方对 `1.0.3` 复检 35 条通过 33 条，仅剩 2 条，均已修复并推送（commit `c258b11`）：
+
+1. **审批混合句/疑问句误批**：`src/channels/ilink.mjs` 的 `_parseApproval` 增加两道前置闸门——含 `?`/`？`（如 `没问题吧？`）或含否定/保留/转折词（`别`/`不要`/`先不`/`取消`/`等一下`/`但是`/`不过` 等）一律直接 `reject`，包括带编号的 `批准 1，但是先别删那个 config`。
+2. **一轮超时后剩余输出丢失**：`src/bridge.mjs` 默认 `TURN_TIMEOUT_MS` 从 5 分钟提高至 **15 分钟**（`config.example.json` 同步为 `900000`），且 `runTurn` 在 `timeout`/`silent-timeout` 时返回 `resumeSince` 快照，由 `startBridge` 的 `pendingResumeSince` 保存并在同一会话下一轮接力投递剩余输出。
+
+- **验证**：`node --test` **284/284** 通过；`dist\tianshu-wechat-bridge-1.0.4.zip`（71,120B，SHA-256 `9e3536d099697e1641cb5c91a5d06156c0bc4bca8c96c11ebb7ce5f34ed19f3f`）四项发布校验全绿。
