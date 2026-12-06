@@ -861,7 +861,8 @@ node -e "const l=require('fs').readFileSync('.state/chat-sessions.jsonl','utf8')
 | --- | --- |
 | **1.0.0** | 已于 2026-12-02 00:08 上传插件库，**待核验发布者身份**（14 天窗口）。平台那份 `source_commit=fa2fdfe`。**不要重新生成 1.0.0**，否则本地与平台记录字节不一致 |
 | **1.0.1** | 本地已生成 `dist\tianshu-wechat-bridge-1.0.1.zip`（26 文件，`source_commit=1fadbdc`），四项校验全绿，**未上传**。待发布者核验后再决定是否提交 |
-| **1.0.2** | 本地已生成 `dist\tianshu-wechat-bridge-1.0.2.zip`（28 文件，66427B，`source_commit=0934172`，`release_id=rel_tianshu_wechat_bridge_102`，SHA-256 `40460a33c2d5a289c5d7a55543639f4bcd362abace40c6e12023e5c20da7034e`），另附带证据交付包 `dist\tianshu-wechat-bridge-1.0.2-with-evidence.zip`（68136B，含 `VERIFICATION-1.0.2.md`），四项发布校验全绿，**未上传** |
+| **1.0.2** | 本地已生成 `dist\tianshu-wechat-bridge-1.0.2.zip`（28 文件，66427B，`source_commit=0934172`，`release_id=rel_tianshu_wechat_bridge_102`，SHA-256 `40460a33c2d5a289c5d7a55543639f4bcd362abace40c6e12023e5c20da7034e`），另附带证据交付包 `dist\tianshu-wechat-bridge-1.0.2-with-evidence.zip`（68136B，含 `VERIFICATION-1.0.2.md`），已被 `1.0.3` 替代 |
+| **1.0.3** | **当前最新交付包**：`dist\tianshu-wechat-bridge-1.0.3.zip`（27 文件，70728B，`source_commit=d2788d3`，`release_id=rel_tianshu_wechat_bridge_103`，`permission_digest=605d55d15c38407aaf78c12036e6a70b52a28f9c906e9a6a1a25e9e3841e21d9`，ZIP SHA-256 `3bc498e623d011e538081b8859654a6ed3aae67795ecf4b60b720761311a23c8`），四项发布校验全绿，**未上传** |
 
 发布流程与阻塞点见 `docs/publish.md`；宿主安装要求平台签名（`official/:pluginId/:version/:releaseId.zip`），本地目录装不上是设计。
 
@@ -878,26 +879,34 @@ node -e "const l=require('fs').readFileSync('.state/chat-sessions.jsonl','utf8')
 
 **P2-1 的处理建议**：报告自己也标了未验证。`bridge.mjs` 的注释有实测结论（`/events` 返回累积事件，必须用游标去重）。改增量拉取等于改与宿主的协议，风险高；建议只改去重键（`ts` → `ts:type`），不动拉取方式。
 
-### 八、下次接手的顺序（2026-12-05 收工后）
+### 八、在手线清单与下次接手顺序（2026-12-06 收工后）
 
-1. **若本机长期启用微信桥**：先补本机 `config.local.json` 的 `channels.ilink.allowedUsers` 并对齐运行中的 `serve.baseUrl`（CLI 侧 `RIVET_HOME` 已完成设备授权登录，可直接用 `tianshu-runtime.exe` 起 `3210`）
-2. **插件库上架线（挂起，等外部）**：等发布者核验通过（`verified: true`）并确认审核员可访问的源码仓可见性后，直接上传 `dist\tianshu-wechat-bridge-1.0.2.zip`（SHA-256 `40460a33c2d5a289c5d7a55543639f4bcd362abace40c6e12023e5c20da7034e`，附证据包 `dist\tianshu-wechat-bridge-1.0.2-with-evidence.zip`）
-3. **真实宿主内安装线（挂起，等宿主升级）**：本机 `tianshu-harness v4.1.54` 源码未实现本地安装分支，待新版宿主或平台签名通道打通后补齐 `manifest.md` 要求的目标宿主实装验证
-4. **（可选）**长任务 >70s 进度上报微信真机实测与微信端并发连发 409 实测
+| 线头 | 状态 | 完成定义 | 恢复入口 |
+| --- | --- | --- | --- |
+| **1.0.3 复检与插件库上架** | 挂起（等外部） | 审核方用 `1.0.3` 复检通过，且发布者核验 `verified: true` 后完成上架 | 交付 `dist\tianshu-wechat-bridge-1.0.3.zip`（SHA-256 `3bc498e6…11a23c8`），并同步告知对方 3 项宿主/平台侧限制（见第十五节） |
+| **本机微信桥升级配置** | 待操作（按需） | 本机 `config.local.json` 补齐 `workspaces.allowedRoots` 与 `channels.ilink.allowedUsers` 后实测 1.0.3 带编号审批与识图 | `node src/smoke.mjs --dry` → 启动 `rivet serve`（3210）→ `node src/main.mjs` |
+| **真实宿主内安装验证** | 挂起（等宿主升级） | 新版宿主开放本地安装或平台签名通道后，在真实天枢桌面端完成安装、审批 UI 与工具实测 | 见 `docs/publish.md` 与 `scripts/verify-plugin.mjs` |
+| **长任务 >70s 进度 & 409 真机实测** | 可选 | 微信真机验证长任务进度上报与并发连发 409 退避 | 保持本机桥运行，微信连发测试 |
 
-### 九、验证边界
+**升级到 1.0.3 前必看（3 项行为收紧）**：
+1. `workspaces.allowedRoots` 缺省为空改为 **fail-closed 拒绝 `/ws`**——本机 `config.local.json` 必须显式填入允许的根目录。
+2. `/list` 与 `/use` 仅暴露/允许本 `chatId` 归属会话（不再接管桌面端新建会话），且受 `allowedRoots` 约束。
+3. 微信侧审批问句带递增编号 `#seq`，需回复如 `批准 1` / `1 好的`；直接回 `好` 或发图不会消费审批。
+
+### 九、验证边界（2026-12-06 更新）
 
 已实测：
 
-- `node --test`：**270 / 270 / 0**
-- 凭据 ACL：`DESKTOP-VQAQUO2\11025 | FullControl | inherited=False`（收紧前对 Authenticated Users 可读）
-- 四项发布校验（`1.0.2`）：`contents=0 / meta=0 / verify=0 / zip=0`
-- 微信真机新版配置（`allowedUsers` + `policy: ask`）全套实测：文字流式去重、中文审批正负例、`audit.jsonl` 脱敏、7752 字 6 片 ≥2s 调速、`/del` 重建、微信发图 259KB JPEG 下载解密 + 天枢识图
-- CLI 端到端实测：`smoke.mjs`、JSON 锁运行期落盘与退出释放、P1-5 失效会话自动重建
+- `node --test`：**283 / 283 / 0**（含新增 `test/review-1.0.2-fixes.test.mjs`，覆盖 `1.0.2` 问题清单全部本地可修项）
+- 四项发布校验（`1.0.3`）：`check-contents.mjs`（26/26 全匹配）/ `check-release-meta.mjs` / `check-zip.ps1`（27 条目、零违规）/ `verify-plugin.mjs dist/release`（31 处相对 import 均在包根内）全绿
+- `node src/smoke.mjs --dry`：配置自检通过
+- （`1.0.2` 基线已实测）凭据 ACL 收紧、微信真机文字去重、中文审批正负例、`audit.jsonl` 脱敏、7752 字 6 片 ≥2s 调速、`/del` 重建、微信发图 259KB JPEG 识图、CLI 端到端与失效会话自动重建
 
 未实测：
 
+- `1.0.3` 改动后（带 `#seq` 编号审批、`allowedRoots` realpath、toolset 图片）尚未重跑**微信真机**端到端
 - 真实宿主内安装与 GUI 审批卡片/UI 呈现（受 `v4.1.54` 未实现本地安装分支及发布者未核验阻塞）
+- 平台官方预检接口 `POST /api/v1/tianshu/packages/validate`（需发布者认证）
 - 微信真机 >70s 长任务进度上报与并发连发 409
 
 ### 十、2026-12-04 续之二 —— 复核补漏与 1.0.1 重打
@@ -990,3 +999,5 @@ node -e "const l=require('fs').readFileSync('.state/chat-sessions.jsonl','utf8')
   - 平台官方预检接口（需发布者核验 `verified: true`）与 `official_reviewed` 上架；
   - 桌面端 sidecar 不向插件暴露 token（无 `config.local.json` 时 `P2-2` 仍需宿主侧提供连接能力或用户手配）、`v4.1.54` 宿主未实现本地插件安装分支；
   - 平台清单 Schema `tianshu.plugin.json` 不支持 `engines.node` 字段（仅支持 `engines.tianshu`）。
+- **文档同步**：`README.md` 已按 `1.0.3` 现状重写并推送（commit `86eddf9`，不含在发行包内；发行包自带 `SETUP.md`）。
+- **「本机能跑、审核员电脑跑不了」根因汇总**：① `P1-1` 未声明 `shell: true` 被平台权限核验拦截；② 审核员机器缺 `config.local.json` 且旧版不传 `process.argv`（`P2-2`）导致必降级 `toolset`（而 1.0.2 的 `toolset` 不支持图片 `P2-1`）；③ 未绑定态占着 `bridge.lock` 空转（`P2-18`）且换绑不清游标（`P2-7`/`P2-20`）；④ `AbortSignal.any` 要求 Node ≥ 20.3（`P2-24`）；⑤ 宿主侧 sidecar 不暴露 token 与 `v4.1.54` 不支持本地安装。
