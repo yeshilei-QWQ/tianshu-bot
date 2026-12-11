@@ -1,4 +1,4 @@
-// tianshu-client.mjs — rivet serve 的薄客户端（协议在沙箱 3.13.0 实测过）
+// serve-client.mjs — rivet serve 的薄客户端（协议在沙箱 3.13.0 实测过）
 // 端点参考 src/server/session-routes.ts：
 //   POST /sessions                         建会话（返回 {id,...}）
 //   POST /sessions/:id/prompt              { prompt: string }

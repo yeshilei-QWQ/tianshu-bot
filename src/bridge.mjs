@@ -7,7 +7,7 @@
 import { readFileSync, existsSync, writeFileSync, unlinkSync, mkdirSync, realpathSync } from 'node:fs'
 import { join, dirname, isAbsolute, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { TianshuClient } from './core/tianshu-client.mjs'
+import { TianshuClient } from './core/serve-client.mjs'
 import { ChatSessionStore } from './core/sessions.mjs'
 import { chunkText } from './core/chunk.mjs'
 import { resolveWorkspaceConfig, isInside } from './core/workspaces.mjs'

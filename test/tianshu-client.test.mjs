@@ -3,7 +3,7 @@
 // 端点对齐 src/server/session-routes.ts：/sessions、/prompt、/events、/abort、/interventions/:rid/answer。
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { TianshuClient } from '../src/core/tianshu-client.mjs'
+import { TianshuClient } from '../src/core/serve-client.mjs'
 
 const BASE = 'http://127.0.0.1:3100'
 
