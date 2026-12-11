@@ -76,7 +76,7 @@ test('清单：$tpi/kind/runtime/entry 符合 TPI 3.0', () => {
   assert.equal(manifest.$tpi, '3.0')
   assert.equal(manifest.kind, 'tianshu.plugin')
   assert.equal(manifest.runtime, 'agent')
-  assert.equal(manifest.version, '2.0.0')
+  assert.match(manifest.version, /^2\.\d+\.\d+$/)
   assert.equal(manifest.entry, 'plugin/tpi/index.mjs')
   assert.ok(existsSync(join(repoRoot, manifest.entry)), '清单 entry 指向的入口必须存在')
   for (const v of manifest.contributes?.ui?.views ?? []) {

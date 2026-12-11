@@ -1,6 +1,6 @@
 {
   "serve": {
-    "baseUrl": "http://127.0.0.1:3100",
+    "baseUrl": "http://127.0.0.1:3210",
     "token": "",
     "model": "deepseek-v4-flash",
     "cwd": "",

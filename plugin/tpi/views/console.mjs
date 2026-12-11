@@ -47,20 +47,33 @@ function renderState(s) {
   el('inboxSize').textContent = `${s.inboxSize ?? 0} 条`
   el('lastInbound').textContent = fmtTime(s.lastInboundAt)
   el('lastOutbound').textContent = fmtTime(s.lastOutboundAt)
-  el('unbindBtn').hidden = !s.bound
-  el('loginBtn').hidden = Boolean(s.bound)
+  el('unbindBtn').disabled = !s.bound
+  el('loginBtn').disabled = Boolean(s.bound)
   el('allowedInput').value = Array.isArray(s.allowedUsers) ? s.allowedUsers.join('\n') : ''
 
   const lastErr = Array.isArray(s.errors) && s.errors.length > 0
     ? s.errors[s.errors.length - 1]
     : null
   const errEl = el('lastError')
-  if (lastErr?.message) {
-    errEl.hidden = false
-    errEl.textContent = `最近错误：${lastErr.message}`
-  } else {
-    errEl.hidden = true
-    errEl.textContent = ''
+  errEl.textContent = lastErr?.message ? `最近错误：${lastErr.message}` : ''
+}
+
+function renderQrBox(statusText, urlText = '') {
+  const qrBox = el('qrBox')
+  qrBox.replaceChildren()
+  if (!statusText && !urlText) {
+    qrBox.className = ''
+    return
+  }
+  qrBox.className = 'qr-box'
+  const statusEl = document.createElement('div')
+  statusEl.className = 'hint'
+  statusEl.textContent = statusText
+  qrBox.appendChild(statusEl)
+  if (urlText) {
+    const urlEl = document.createElement('div')
+    urlEl.textContent = urlText
+    qrBox.appendChild(urlEl)
   }
 }
 
@@ -69,7 +82,6 @@ async function refreshState() {
     const res = await sendToHost({ type: 'getState' })
     renderState(res)
   } catch (err) {
-    el('lastError').hidden = false
     el('lastError').textContent = err?.message ?? String(err)
   }
 }
@@ -79,46 +91,42 @@ async function startLogin() {
     clearTimeout(pollTimer)
     pollTimer = null
   }
-  const qrBox = el('qrBox')
-  qrBox.hidden = false
-  el('qrStatus').textContent = '正在获取二维码…'
-  el('qrUrl').textContent = ''
+  renderQrBox('正在获取二维码…')
 
   try {
     const res = await sendToHost({ type: 'startLogin' })
     if (!res?.ok || !res.qrcode) {
-      el('qrStatus').textContent = `获取二维码失败：${res?.error || '未知错误'}`
+      renderQrBox(`获取二维码失败：${res?.error || '未知错误'}`)
       return
     }
-    el('qrUrl').textContent = res.qrcodeUrl || res.qrcode
-    el('qrStatus').textContent = '请用微信扫码并在手机上确认…'
-    pollLoginLoop(res.qrcode)
+    renderQrBox('请用微信扫码并在手机上确认…', res.qrcodeUrl || res.qrcode)
+    pollLoginLoop(res.qrcode, res.qrcodeUrl || res.qrcode)
   } catch (err) {
-    el('qrStatus').textContent = `获取二维码失败：${err?.message ?? err}`
+    renderQrBox(`获取二维码失败：${err?.message ?? err}`)
   }
 }
 
-async function pollLoginLoop(qrcode) {
+async function pollLoginLoop(qrcode, qrDisplay) {
   try {
     const res = await sendToHost({ type: 'pollLogin', qrcode })
     if (res?.status === 'confirmed') {
-      el('qrStatus').textContent = '绑定成功！'
+      renderQrBox('绑定成功！')
       await refreshState()
       return
     }
     if (res?.status === 'expired') {
-      el('qrStatus').textContent = '二维码已过期，请重新点击扫码绑定。'
+      renderQrBox('二维码已过期，请重新点击扫码绑定。')
       return
     }
-    pollTimer = setTimeout(() => pollLoginLoop(qrcode), 1500)
+    pollTimer = setTimeout(() => pollLoginLoop(qrcode, qrDisplay), 1500)
   } catch (err) {
-    el('qrStatus').textContent = `轮询中断：${err?.message ?? err}`
+    renderQrBox(`轮询中断：${err?.message ?? err}`, qrDisplay)
   }
 }
 
 async function unbind() {
   await sendToHost({ type: 'unbind' })
-  el('qrBox').hidden = true
+  renderQrBox('')
   await refreshState()
 }
 

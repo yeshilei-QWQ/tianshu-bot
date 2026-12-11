@@ -97,16 +97,13 @@
     <div class="row"><span class="label">缓冲消息</span><span id="inboxSize">0</span></div>
     <div class="row"><span class="label">最近入站</span><span id="lastInbound">无</span></div>
     <div class="row"><span class="label">最近出站</span><span id="lastOutbound">无</span></div>
-    <div id="lastError" class="err" hidden></div>
+    <div id="lastError" class="err"></div>
     <div class="actions">
       <button id="refreshBtn" class="secondary" type="button">刷新状态</button>
       <button id="loginBtn" type="button">扫码绑定</button>
-      <button id="unbindBtn" class="danger" type="button" hidden>解绑微信</button>
+      <button id="unbindBtn" class="danger" type="button" disabled>解绑微信</button>
     </div>
-    <div id="qrBox" class="qr-box" hidden>
-      <div id="qrStatus" class="hint">请使用微信扫描下方链接对应的二维码完成绑定：</div>
-      <div id="qrUrl"></div>
-    </div>
+    <div id="qrBox"></div>
   </section>
 
   <section class="card">
