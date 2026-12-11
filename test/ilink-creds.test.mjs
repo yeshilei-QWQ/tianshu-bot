@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, existsSync, writeFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { createStore, resolveStateDir } from '../src/core/ilink-creds.mjs'
+import { createStore, resolveStateDir } from '../src/core/ilink-store.mjs'
 
 const tmpDir = () => mkdtempSync(join(tmpdir(), 'tbot-creds-'))
 

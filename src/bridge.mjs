@@ -22,7 +22,7 @@ import { QqChannel } from './channels/qq.mjs'
 import { IlinkChannel } from './channels/ilink.mjs'
 import { resolveApprovalMode } from './approvals.mjs'
 import { handleApprovalEvent } from './approval-flow.mjs'
-import { createStore as createIlinkStore } from './core/ilink-creds.mjs'
+import { createStore as createIlinkStore } from './core/ilink-store.mjs'
 import { createAuditLogger } from './core/audit.mjs'
 import {
   createProgressTracker,
