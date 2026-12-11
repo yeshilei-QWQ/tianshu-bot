@@ -13,10 +13,22 @@ function sendToHost(payload) {
       reject(new Error('宿主响应超时'))
     }, 15_000)
     pending.set(id, { resolve, reject, timer })
-    const target = globalThis.tianshu?.postMessage
-      ? globalThis.tianshu
-      : globalThis.parent
-    target.postMessage(msg, '*')
+    if (typeof globalThis.tianshu?.postMessage === 'function') {
+      globalThis.tianshu.postMessage(msg)
+    } else if (typeof globalThis.parent?.postMessage === 'function') {
+      const origin = globalThis.location?.origin
+      if (origin && origin !== 'null') {
+        globalThis.parent.postMessage(msg, origin)
+      } else {
+        pending.delete(id)
+        clearTimeout(timer)
+        reject(new Error('缺少宿主消息通道（tianshu.postMessage）'))
+      }
+    } else {
+      pending.delete(id)
+      clearTimeout(timer)
+      reject(new Error('缺少宿主消息通道（tianshu.postMessage）'))
+    }
   })
 }
 

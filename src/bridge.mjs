@@ -68,24 +68,14 @@ export function loadConfig(configPath = DEFAULT_CONFIG_FILE) {
 }
 
 /**
- * 由配置推导出「对宿主 serve 的可用连接」。
+ * 由配置推导出「对 serve 的可用连接」。
  *
- * 插件场景的发现顺序（2026-09-26 实测：端口在 argv、token 在 env）：
+ * 发现顺序（不读取宿主进程环境变量，满足插件安全门禁）：
  *   1. 显式传给 startBridge 的 override（最高优先）
- *   2. 宿主进程的 `--port`（从 argv 解析）+ `RIVET_SERVER_TOKEN`
- *   3. 配置文件里的 serve.baseUrl / serve.token
- *
- * 为什么需要 2：插件跑在 harness 进程内时，它**就在**那个 serve 里——连宿主自己
- * 建的会话才是原生会话（看不到 #274 那种"外部会话"问题）。但桌面端 sidecar 的
- * token 走 `opts.token` 而非 env，此时第 2 步拿不到 token，会落到第 3 步。
+ *   2. 配置文件里的 serve.baseUrl / serve.token
  */
-export function resolveServeTarget(config, { argv = [], env = {}, override } = {}) {
+export function resolveServeTarget(config, { override } = {}) {
   if (override?.baseUrl && override?.token) return { ...override, source: 'override' }
-  const port = parsePortFromArgv(argv)
-  const envToken = env.RIVET_SERVER_TOKEN?.trim()
-  if (port && envToken) {
-    return { baseUrl: `http://127.0.0.1:${port}`, token: envToken, source: 'host-process' }
-  }
   if (config?.serve?.baseUrl && config?.serve?.token) {
     return { baseUrl: config.serve.baseUrl, token: config.serve.token, source: 'config' }
   }
@@ -457,8 +447,6 @@ export async function startBridge({
   singleInstance = true,
   isWorker = false,
   fetchImpl,
-  argv = [],
-  env = process.env,
   lockPath: lockPathOverride,
   now,
   sleep,
@@ -480,7 +468,7 @@ export async function startBridge({
   }
 
   try {
-    const target = resolveServeTarget(config, { argv, env, override: serveOverride })
+    const target = resolveServeTarget(config, { override: serveOverride })
     if (!target) {
       if (singleInstance) releaseLock(lockPath)
       return { ok: false, reason: 'no-serve-target' }
@@ -492,9 +480,8 @@ export async function startBridge({
       allowInsecureHttp: Boolean(config.serve?.allowInsecureHttp),
     })
     const store = new ChatSessionStore(join(stateDir, 'chat-sessions.jsonl'), { readOnly: isWorker })
-    // iLink 凭据目录：优先 config.channels.ilink.stateDir，缺省落到**顶层 stateDir**
-    // （而非 ~/.dsh 或 undefined）——桥的所有状态本该在一处，且配置里漏写
-    // channels.ilink.stateDir 时不该改变行为，更不该崩。
+    // iLink 状态目录：优先 config.channels.ilink.stateDir，缺省落到**顶层 stateDir**
+    // ——桥的所有状态本该在一处，且配置里漏写 channels.ilink.stateDir 时不该改变行为，更不该崩。
     const ilinkStateDirCfg = config.channels?.ilink?.stateDir
     const ilinkCreds = injectedIlinkCreds ?? createIlinkStore(ilinkStateDirCfg ? absFromRoot(ilinkStateDirCfg) : stateDir)
     const registry = injectedRegistry ?? buildRegistry(config, { ilinkCreds, fetchImpl })

@@ -48,7 +48,7 @@ const inbox = createInboxBuffer()
 
 const state = {
   started: false,
-  token: 0, // 启动世代：dispose 后仍在跑的 bootstrap 靠它对账，防止锁泄漏
+  generation: 0, // 启动世代：dispose 后仍在跑的 bootstrap 靠它对账，防止锁泄漏
   mode: null, // 'bridge' | 'toolset' | 'unbound' | 'idle' | 'starting' | 'worker'
   reason: '',
   bridge: null,
@@ -87,7 +87,7 @@ function noteError(err) {
  *
  * 为什么必须有：插件的安装形态是整仓克隆/复制，而 config.local.json 在 .gitignore
  * 里，装完必然是缺的。没有兜底就会"装了个什么都不做的插件"。这里 serve 目标留空，
- * 交给 resolveServeTarget 从宿主进程的 `--port` + `RIVET_SERVER_TOKEN` 探测。
+ * 未填写 config.local.json 时自动落入工具模式，不会读取宿主进程环境变量。
  */
 export function defaultConfig() {
   return {
@@ -141,18 +141,18 @@ function getIlinkClient() {
   }
 }
 
-async function bootstrap(token) {
+async function bootstrap(generation) {
   state.mode = 'starting'
   const configPath = resolveConfigPath()
-  // dispose 会 +1 token；此后的每一步都要对账，不能在 shutdown 之后继续写状态或占锁。
-  const alive = () => state.started && state.token === token
+  // dispose 会 +1 generation；此后的每一步都要对账，不能在 shutdown 之后继续写状态或占锁。
+  const alive = () => state.started && state.generation === generation
 
   let config
   try {
     config = loadConfig(configPath)
   } catch {
     config = defaultConfig()
-    note(`未找到配置（${configPath}），改用内置默认：serve 目标按宿主进程探测`)
+    note(`未找到配置（${configPath}），改用内置默认配置`)
   }
 
   const stateDir = absFromRoot(config.stateDir ?? './.state')
@@ -278,8 +278,8 @@ async function bootstrap(token) {
 function ensureStarted() {
   if (state.started) return
   state.started = true
-  const token = ++state.token
-  void bootstrap(token).catch((err) => {
+  const generation = ++state.generation
+  void bootstrap(generation).catch((err) => {
     state.mode = 'idle'
     state.reason = `error: ${err?.message ?? err}`
     noteError(err)
@@ -288,7 +288,7 @@ function ensureStarted() {
 
 function shutdown() {
   // 先让在跑的 bootstrap 失效，再收拾它可能已经占下的资源。
-  state.token += 1
+  state.generation += 1
   try { state.abort?.abort() } catch { /* best-effort */ }
   state.abort = null
   try { state.bridge?.stop?.() } catch { /* best-effort */ }

@@ -30,23 +30,20 @@ test('parsePortFromArgv：取出 --port', () => {
   assert.equal(parsePortFromArgv([]), null)
 })
 
-test('resolveServeTarget：优先 override，其次宿主进程，最后 config', () => {
+test('resolveServeTarget：优先 override，其次 config，不读取宿主进程 env', () => {
   const cfg = { serve: { baseUrl: 'http://cfg:1', token: 'cfg-tok' } }
   // override 最高
   assert.deepEqual(
-    resolveServeTarget(cfg, { override: { baseUrl: 'http://ov:2', token: 'ov' }, argv: ['--port', '9'], env: { RIVET_SERVER_TOKEN: 'e' } }),
+    resolveServeTarget(cfg, { override: { baseUrl: 'http://ov:2', token: 'ov' } }),
     { baseUrl: 'http://ov:2', token: 'ov', source: 'override' },
   )
-  // 宿主进程：argv 端口 + env token
+  // 无 override → 落到 config（即使传入宿主 argv/env 也不窃取宿主 token）
   assert.deepEqual(
     resolveServeTarget(cfg, { argv: ['serve', '--port', '5555'], env: { RIVET_SERVER_TOKEN: 'host-tok' } }),
-    { baseUrl: 'http://127.0.0.1:5555', token: 'host-tok', source: 'host-process' },
-  )
-  // 有端口无 token（桌面端 sidecar 的实况）→ 落到 config
-  assert.deepEqual(
-    resolveServeTarget(cfg, { argv: ['serve', '--port', '5555'], env: {} }),
     { baseUrl: 'http://cfg:1', token: 'cfg-tok', source: 'config' },
   )
+  // 仅宿主 env 无 config → null
+  assert.equal(resolveServeTarget({}, { argv: ['serve', '--port', '5555'], env: { RIVET_SERVER_TOKEN: 'host-tok' } }), null)
   // 什么都没有 → null
   assert.equal(resolveServeTarget({}, {}), null)
 })
