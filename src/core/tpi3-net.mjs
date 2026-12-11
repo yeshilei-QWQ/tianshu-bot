@@ -60,7 +60,7 @@ export function resolveDeclaredNetUrl(rawUrl) {
  */
 export function createHostFetchAdapter(hostNet) {
   if (!hostNet || typeof hostNet.fetch !== 'function') {
-    throw new Error('createHostFetchAdapter 需要提供含 fetch(url, init) 的 host.net 对象')
+    throw new Error('createHostFetchAdapter 需要提供有效的 host.net 能力对象')
   }
   const hostFetch = async function hostFetch(url, init = {}) {
     const target = resolveDeclaredNetUrl(url)
