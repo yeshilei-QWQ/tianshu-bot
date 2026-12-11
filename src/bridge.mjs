@@ -22,7 +22,7 @@ import { QqChannel } from './channels/qq.mjs'
 import { IlinkChannel } from './channels/ilink.mjs'
 import { resolveApprovalMode } from './approvals.mjs'
 import { handleApprovalEvent } from './approval-flow.mjs'
-import { createStore as createIlinkStore } from './core/ilink-creds.mjs'
+import { createStore as createIlinkStore } from './core/ilink-store.mjs'
 import { createAuditLogger } from './core/audit.mjs'
 import {
   createProgressTracker,
@@ -410,7 +410,7 @@ export function createTurnRunner({
 /* ------------------------------ 启动桥 ------------------------------ */
 
 /** 建通道注册表（按 config.channels[].enabled 装配）。导出便于单测。 */
-export function buildRegistry(config, { ilinkCreds, botAgent = 'Tianshu Weixin Channel' } = {}) {
+export function buildRegistry(config, { ilinkCreds, botAgent = 'Tianshu Weixin Channel', fetchImpl } = {}) {
   // 未实现的 ACP 通道直接拒绝装配，防止与 cli 抢 stdin 并在首条回复时抛 not implemented（P2-19）。
   if (config.channels?.acp?.enabled) {
     throw new Error('ACP 通道尚未实现，请将 config.channels.acp.enabled 设为 false')
@@ -430,6 +430,7 @@ export function buildRegistry(config, { ilinkCreds, botAgent = 'Tianshu Weixin C
         ...(ilinkCfg.approvalTimeoutMs != null ? { approvalTimeoutMs: ilinkCfg.approvalTimeoutMs } : {}),
         ...(ilinkCfg.pollRetryBaseMs != null ? { pollRetryBaseMs: ilinkCfg.pollRetryBaseMs } : {}),
         ...(ilinkCfg.pollRetryMaxMs != null ? { pollRetryMaxMs: ilinkCfg.pollRetryMaxMs } : {}),
+        ...(fetchImpl ? { fetchImpl } : {}),
       })
     },
   }
@@ -454,6 +455,7 @@ export async function startBridge({
   onLog = () => {},
   singleInstance = true,
   isWorker = false,
+  fetchImpl,
   argv = [],
   env = process.env,
   lockPath: lockPathOverride,
@@ -485,6 +487,7 @@ export async function startBridge({
     const client = injectedClient ?? new TianshuClient({
       baseUrl: target.baseUrl,
       token: target.token,
+      fetchImpl,
       allowInsecureHttp: Boolean(config.serve?.allowInsecureHttp),
     })
     const store = new ChatSessionStore(join(stateDir, 'chat-sessions.jsonl'), { readOnly: isWorker })
@@ -493,7 +496,7 @@ export async function startBridge({
     // channels.ilink.stateDir 时不该改变行为，更不该崩。
     const ilinkStateDirCfg = config.channels?.ilink?.stateDir
     const ilinkCreds = createIlinkStore(ilinkStateDirCfg ? absFromRoot(ilinkStateDirCfg) : stateDir)
-    const registry = injectedRegistry ?? buildRegistry(config, { ilinkCreds })
+    const registry = injectedRegistry ?? buildRegistry(config, { ilinkCreds, fetchImpl })
 
     // 默认 ask 而不是 skip：skip 等于 dangerously-skip-permissions，
     // 任何能发消息给 bot 的账号都能让 agent 无确认地执行写类工具（ISSUES P0-2）。

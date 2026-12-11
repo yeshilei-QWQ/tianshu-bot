@@ -122,7 +122,7 @@ async function main() {
     process.exit(0)
   }
 
-  const client = new TianshuClient({ baseUrl: config.serve.baseUrl, token: config.serve.token })
+  const client = new TianshuClient({ baseUrl: config.serve.baseUrl, token: config.serve.token, fetchImpl: globalThis.fetch })
   console.log(`[smoke] 连接 serve 并走一遍链路…`)
   let result
   try {

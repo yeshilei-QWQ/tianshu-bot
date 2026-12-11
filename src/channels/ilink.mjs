@@ -40,11 +40,13 @@ export class IlinkChannel extends Channel {
     pollRetryMaxMs = POLL_RETRY_MAX_MS,
     sleep = defaultSleep,
     allowedUsers = [],
+    fetchImpl,
   }) {
     super('ilink')
     this.client = client
     this.creds = creds
     this.botAgent = botAgent
+    this.fetchImpl = fetchImpl
     this.sendIntervalMs = sendIntervalMs
     this.approvalTimeoutMs = approvalTimeoutMs
     this.pollRetryBaseMs = pollRetryBaseMs
@@ -103,6 +105,7 @@ export class IlinkChannel extends Channel {
         const resp = await this.client.getUpdates({
           baseUrl: this.cred.baseurl, token: this.cred.bot_token,
           buf, botAgent: this.botAgent, signal: this.abort.signal,
+          ...(this.fetchImpl ? { fetchImpl: this.fetchImpl } : {}),
         })
         // 检查业务返回码：token 失效或会话过期时 iLink 返回 HTTP 200 + ret != 0，
         // 不能静默忽略空转，必须抛出进入退避重试与错误上报（P1-10）。
@@ -127,7 +130,10 @@ export class IlinkChannel extends Channel {
           if (m.contextToken) this.contextTokens.set(m.from, m.contextToken)
           if (m.image) {
             try {
-              const { dataUrl, mime, bytes } = await this.client.downloadMediaImage(m.image)
+              const { dataUrl, mime, bytes } = await this.client.downloadMediaImage(
+                m.image,
+                this.fetchImpl ? { fetchImpl: this.fetchImpl } : undefined,
+              )
               console.log(`[ilink] 入站图片 from=${maskId(m.from)} mime=${mime} bytes=${bytes}`)
               this._handleInbound(m, { images: [dataUrl] })
             } catch (err) {
@@ -223,6 +229,7 @@ export class IlinkChannel extends Channel {
         baseUrl: this.cred.baseurl, token: this.cred.bot_token, to: chatId, text,
         contextToken, botAgent: this.botAgent,
         onWarn: (m) => console.warn(`[ilink] ${m}`),
+        ...(this.fetchImpl ? { fetchImpl: this.fetchImpl } : {}),
       })
       console.log(`[ilink] 发送 ok to=${maskId(chatId)} ret=${resp?.ret ?? 0} hasCtx=${Boolean(contextToken)} textLen=${text.length}`)
       return resp

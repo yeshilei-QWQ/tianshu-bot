@@ -19,7 +19,7 @@ import { fileURLToPath } from 'node:url'
 import { homedir } from 'node:os'
 import { readConfig, patchWorkspaces, normalizeWorkspaces } from '../src/core/config-file.mjs'
 import { mergeCandidates } from '../src/core/candidates.mjs'
-import { createStore as createIlinkStore } from '../src/core/ilink-creds.mjs'
+import { createStore as createIlinkStore } from '../src/core/ilink-store.mjs'
 import * as ilinkClient from '../src/core/ilink-client.mjs'
 import { qrSvg } from './ilink-login-web.mjs'
 

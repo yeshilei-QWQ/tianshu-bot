@@ -82,8 +82,10 @@ const licenseFile = existsSync(join(ROOT, 'LICENSE')) ? ['LICENSE'] : []
 // 而是「装完能不能真正跑起来」所必需的（ISSUES P0-1 的实际解法）。
 // bin/ilink-login.mjs 的依赖只有 node:readline + 包内 src/core 两个模块，
 // 无二维码库时降级为打印链接，因此可独立运行。
-const setupFiles = ['config.example.json', 'SETUP.md', 'bin/ilink-login.mjs']
-  .filter((rel) => existsSync(join(ROOT, rel)))
+const setupCandidates = manifest.$tpi === '3.0'
+  ? ['config.example.json', 'SETUP.md']
+  : ['config.example.json', 'SETUP.md', 'bin/ilink-login.mjs']
+const setupFiles = setupCandidates.filter((rel) => existsSync(join(ROOT, rel)))
 const packageFiles = [...new Set([
   'tianshu.plugin.json',
   ...licenseFile,

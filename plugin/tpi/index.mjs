@@ -28,7 +28,7 @@ import {
   ROOT,
   CHUNK_CHARS,
 } from '../../src/bridge.mjs'
-import { createStore as createIlinkStore } from '../../src/core/ilink-creds.mjs'
+import { createStore as createIlinkStore } from '../../src/core/ilink-store.mjs'
 import { createHostFetchAdapter, createSecretCredsStore } from '../../src/core/tpi3-adapters.mjs'
 import * as ilink from '../../src/core/ilink-client.mjs'
 import { maskId, createInboxBuffer, startInboxPoller, sendChunkedText } from '../../src/plugin-runtime.mjs'
@@ -218,6 +218,7 @@ async function bootstrap(token) {
         lockPath,
         argv: process.argv,
         isWorker: state.isWorker,
+        fetchImpl: state.fetchImpl,
       })
     } catch (err) {
       noteError(err)

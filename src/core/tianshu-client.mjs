@@ -39,7 +39,7 @@ export function validateServeBaseUrl(baseUrl, { allowInsecureHttp = false } = {}
 }
 
 export class TianshuClient {
-  constructor({ baseUrl, token, fetchImpl = fetch, allowInsecureHttp = false }) {
+  constructor({ baseUrl, token, fetchImpl, allowInsecureHttp = false }) {
     this.baseUrl = validateServeBaseUrl(baseUrl, { allowInsecureHttp })
     this.token = token
     this.fetch = fetchImpl
@@ -53,6 +53,9 @@ export class TianshuClient {
   }
 
   async #req(method, path, body, { timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
+    if (typeof this.fetch !== 'function') {
+      throw new Error('TianshuClient 未提供 fetchImpl（TPI 3.0 请传入 host.net 适配器）')
+    }
     const res = await this.fetch(`${this.baseUrl}${path}`, {
       method,
       headers: this.headers(),

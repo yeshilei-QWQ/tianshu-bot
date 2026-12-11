@@ -35,7 +35,7 @@ export function createHostFetchAdapter(hostNet) {
   if (!hostNet || typeof hostNet.fetch !== 'function') {
     throw new Error('createHostFetchAdapter 需要提供含 fetch(url, init) 的 host.net 对象')
   }
-  return async function hostFetch(url, init = {}) {
+  const hostFetch = async function hostFetch(url, init = {}) {
     const headers = normalizeHeaders(init?.headers)
     const netInit = {
       ...(init?.method ? { method: init.method } : {}),
@@ -76,6 +76,8 @@ export function createHostFetchAdapter(hostNet) {
     }
     return responseLike
   }
+  hostFetch.__isHostNetAdapter = true
+  return hostFetch
 }
 
 /**

@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url'
 import { PassThrough } from 'node:stream'
 
 import { downloadMediaImage, isAllowedMediaUrl } from '../src/core/ilink-client.mjs'
-import { tightenAcl } from '../src/core/ilink-creds.mjs'
+import { tightenAcl } from '../src/core/ilink-store.mjs'
 import { createAuditLogger, redactSecrets } from '../src/core/audit.mjs'
 import { resolveWorkspace, norm } from '../src/core/workspaces.mjs'
 import { TianshuClient } from '../src/core/tianshu-client.mjs'

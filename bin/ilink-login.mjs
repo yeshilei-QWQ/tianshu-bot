@@ -12,7 +12,7 @@
  */
 import readline from 'node:readline'
 import * as ilink from '../src/core/ilink-client.mjs'
-import { createStore, resolveStateDir } from '../src/core/ilink-creds.mjs'
+import { createStore, resolveStateDir } from '../src/core/ilink-store.mjs'
 
 const LOGIN_TIMEOUT_MS = 5 * 60_000
 const MAX_QR_REFRESH = 3

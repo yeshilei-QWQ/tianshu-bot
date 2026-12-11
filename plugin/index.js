@@ -29,7 +29,7 @@ import {
   ROOT,
   CHUNK_CHARS,
 } from '../src/bridge.mjs'
-import { createStore as createIlinkStore } from '../src/core/ilink-creds.mjs'
+import { createStore as createIlinkStore } from '../src/core/ilink-store.mjs'
 import * as ilink from '../src/core/ilink-client.mjs'
 import { maskId, createInboxBuffer, startInboxPoller, sendChunkedText } from '../src/plugin-runtime.mjs'
 
