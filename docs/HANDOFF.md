@@ -1031,3 +1031,12 @@ node -e "const l=require('fs').readFileSync('.state/chat-sessions.jsonl','utf8')
 2. **G02 清零**：`config.example.json` 与 `SETUP.md` 中的 `"token"` 示例占位符改为 `""`（空串，避免被静态扫描误判为通用 API key）。
 3. **验证**：`node --test` **286/286** 通过；`dist\tianshu-wechat-bridge-1.0.6.zip`（27 文件，71,514B，`source_commit=1de181f`，`release_id=rel_tianshu_wechat_bridge_106`，SHA-256 `420347ebfb4800da4fb6a3125a342639e44a3e1b95cedbc2304cfeaf298ac040`）四项发布校验全绿，包内 `child_process` 零命中。
 4. **1.0.7 G02 误报清除**（commit `dc7dff0`）：`1.0.6` 上传已过 G01，仅剩 G02 命中 `src/core/ilink-client.mjs` 中 `AuthorizationType: 'ilink_bot_token'`（协议固定头值被误判为硬编码 API key）。已抽为顶层常量 `ILINK_SCHEME` 并重打 `dist\tianshu-wechat-bridge-1.0.7.zip`（27 文件，71,560B，`source_commit=dc7dff0`，`release_id=rel_tianshu_wechat_bridge_107`，SHA-256 `af9b57096e8b80761724aa60012a9909959da1582ccc4dd69b79fdf3bf757445`），四项校验全绿。
+
+### 十九、2026-12-11 续之三 —— 三项代码安全加固与 TPI 3.0 凭据路线
+
+- **三项加固**（commit `300464a`）：
+  1. `src/core/ilink-client.mjs` 与 `bin/ilink-login.mjs`：新增 `validateIlinkBaseUrl`（强制 `https:` + `*.weixin.qq.com` 白名单），`apiPost` / `apiGet` 统一加 `redirect: 'error'`，扫码 `scaned_but_redirect` 切换前校验 `redirect_host`；
+  2. `src/commands.mjs`：`/use` 校验 `target.cwd` 与 `allowedRoots` 前均走 `safeRealpath`（防 symlink / junction 绕过）；
+  3. `src/bridge.mjs`：`createAndBindSession()` 在 `allowedRoots` 非空时对默认 `serve.cwd` 同样做 `safeRealpath` + `isInside` 兜底校验（fail-closed）；
+- **第 4 项（Windows 凭据静态存储依赖父目录 ACL）**：规划在天枢宿主升级至 Lyra `>=1.0.0` / `>=4.2.0` 后开分支迁至 TPI 3.0，改用 `host.secrets` + `permissions.net.secretHeaders` 根治；
+- **验证与状态**：`node --test` **290/290** 通过，包内源码 `child_process` 零命中；暂未升版重打发行包，待星盾 G02 命中具体文件/行号确认后一次性打齐。
