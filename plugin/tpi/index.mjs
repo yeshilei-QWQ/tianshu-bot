@@ -29,6 +29,7 @@ import {
   CHUNK_CHARS,
 } from '../../src/bridge.mjs'
 import { createStore as createIlinkStore } from '../../src/core/ilink-creds.mjs'
+import { createHostFetchAdapter, createSecretCredsStore } from '../../src/core/tpi3-adapters.mjs'
 import * as ilink from '../../src/core/ilink-client.mjs'
 import { maskId, createInboxBuffer, startInboxPoller, sendChunkedText } from '../../src/plugin-runtime.mjs'
 
@@ -57,6 +58,7 @@ const state = {
   lockPath: null,
   abort: null,
   host: null,
+  fetchImpl: null,
   activations: 0,
   lastInboundAt: 0,
   lastOutboundAt: 0,
@@ -118,11 +120,24 @@ const deps = {
   startBridge,
   startInboxPoller,
   createIlinkStore,
+  createSecretCredsStore,
+  ilink,
 }
 
 /** 测试用：注入替身依赖（生产不调用）。 */
 export function __setDeps(overrides = {}) {
-  Object.assign(deps, { startBridge, startInboxPoller, createIlinkStore }, overrides)
+  Object.assign(deps, { startBridge, startInboxPoller, createIlinkStore, createSecretCredsStore, ilink }, overrides)
+}
+
+function getIlinkClient() {
+  if (!state.fetchImpl) return deps.ilink
+  return {
+    ...deps.ilink,
+    getUpdates: (opts) => deps.ilink.getUpdates({ ...opts, fetchImpl: state.fetchImpl }),
+    sendMessage: (opts) => deps.ilink.sendMessage({ ...opts, fetchImpl: state.fetchImpl }),
+    sendTyping: (opts) => deps.ilink.sendTyping({ ...opts, fetchImpl: state.fetchImpl }),
+    downloadMediaImage: (media, opts) => deps.ilink.downloadMediaImage(media, { ...opts, fetchImpl: state.fetchImpl }),
+  }
 }
 
 async function bootstrap(token) {
@@ -144,6 +159,14 @@ async function bootstrap(token) {
   state.allowedUsers = Array.isArray(config.channels?.ilink?.allowedUsers)
     ? config.channels.ilink.allowedUsers.map(String)
     : []
+  if (state.allowedUsers.length === 0 && typeof state.host?.storage?.get === 'function') {
+    try {
+      const storedAllowed = await state.host.storage.get('allowedUsers')
+      if (Array.isArray(storedAllowed) && storedAllowed.length > 0) {
+        state.allowedUsers = storedAllowed.map(String)
+      }
+    } catch { /* best-effort */ }
+  }
 
   // 与独立进程形态共用同一把锁：iLink 游标是共享文件，多消费者会重复消费、
   // 重复回消息。抢不到就静默让位——这是正常结果，不是错误。
@@ -164,9 +187,16 @@ async function bootstrap(token) {
   state.lockPath = lockPath
 
   try {
-    const creds = deps.createIlinkStore(resolveIlinkStateDir(config, stateDir), {
-      onAclWarning: (w) => noteError(new Error(`凭据 ACL 未收紧（${w.reason}）`)),
-    })
+    const creds = state.host?.secrets
+      ? deps.createSecretCredsStore({
+          secrets: state.host.secrets,
+          dataDir: resolveIlinkStateDir(config, stateDir),
+        })
+      : deps.createIlinkStore(resolveIlinkStateDir(config, stateDir), {
+          onAclWarning: (w) => noteError(new Error(`凭据 ACL 未收紧（${w.reason}）`)),
+        })
+    if (typeof creds.init === 'function') await creds.init()
+    if (!alive()) return
     state.creds = creds
 
     // 没绑定就先待命，并立即释放单例锁以免挡住独立进程形态（P2-18）。
@@ -217,7 +247,7 @@ async function bootstrap(token) {
     void deps.startInboxPoller({
       creds,
       buffer: inbox,
-      client: ilink,
+      client: getIlinkClient(),
       signal: controller.signal,
       allowedUsers: state.allowedUsers,
       onError: noteError,
@@ -266,6 +296,7 @@ function shutdown() {
   state.started = false
   state.mode = null
   state.reason = ''
+  state.fetchImpl = null
 }
 
 /* ------------------------------ 工具实现 ------------------------------ */
@@ -405,13 +436,14 @@ export function createTools() {
           const { pieces, lastResp } = await sendChunkedText({
             text,
             maxChars: CHUNK_CHARS,
-            send: (piece) => ilink.sendMessage({
+            send: (piece) => deps.ilink.sendMessage({
               baseUrl: cred.baseurl,
               token: cred.bot_token,
               to,
               text: piece,
               botAgent: 'Tianshu Weixin Channel (tpi)',
               onWarn: (m) => note(`发送告警：${m}`),
+              ...(state.fetchImpl ? { fetchImpl: state.fetchImpl } : {}),
             }),
           })
           state.lastOutboundAt = Date.now()
@@ -428,12 +460,112 @@ export function createTools() {
   ]
 }
 
+/* ------------------------------ UI 消息处理 ------------------------------ */
+
+async function ensureCredsReady() {
+  if (!state.creds && state.host?.secrets) {
+    const creds = deps.createSecretCredsStore({ secrets: state.host.secrets })
+    await creds.init()
+    state.creds = creds
+  }
+  return state.creds
+}
+
+export async function handleUiMessage(_view, message) {
+  const action = message?.type || message?.action
+  try {
+    await ensureCredsReady()
+
+    if (action === 'getState') {
+      const cred = boundCredentials()
+      return {
+        ok: true,
+        mode: state.mode ?? 'starting',
+        reason: state.reason,
+        bound: Boolean(cred?.bot_token),
+        botId: cred?.ilink_bot_id ? maskId(cred.ilink_bot_id) : '',
+        userId: cred?.ilink_user_id ? maskId(cred.ilink_user_id) : '',
+        allowedUsers: [...state.allowedUsers],
+        inboxSize: inbox.size,
+        lastInboundAt: state.lastInboundAt,
+        lastOutboundAt: state.lastOutboundAt,
+        errors: state.errors.slice(-5),
+      }
+    }
+
+    if (action === 'startLogin') {
+      const qr = await deps.ilink.fetchQRCode({
+        ...(state.fetchImpl ? { fetchImpl: state.fetchImpl } : {}),
+      })
+      return {
+        ok: true,
+        qrcode: qr?.qrcode ?? '',
+        qrcodeUrl: qr?.qrcode_img_content ?? qr?.url ?? '',
+      }
+    }
+
+    if (action === 'pollLogin') {
+      const res = await deps.ilink.pollQRStatus({
+        qrcode: message?.qrcode,
+        verifyCode: message?.verifyCode,
+        ...(state.fetchImpl ? { fetchImpl: state.fetchImpl } : {}),
+      })
+      if (res?.status === 'confirmed' && state.creds) {
+        state.creds.saveCredentials({
+          bot_token: res.bot_token,
+          baseurl: res.baseurl,
+          ilink_bot_id: res.ilink_bot_id,
+          ilink_user_id: res.ilink_user_id,
+        })
+        await state.creds.flush?.()
+        return {
+          ok: true,
+          status: 'confirmed',
+          bound: true,
+          botId: res.ilink_bot_id ? maskId(res.ilink_bot_id) : '',
+        }
+      }
+      return { ok: true, status: res?.status ?? 'wait' }
+    }
+
+    if (action === 'unbind') {
+      state.creds?.clearCredentials?.()
+      await state.creds?.flush?.()
+      if (state.mode !== 'worker') {
+        state.mode = 'unbound'
+        state.reason = 'not-bound'
+      }
+      return { ok: true, bound: false }
+    }
+
+    if (action === 'saveAllowedUsers') {
+      const raw = Array.isArray(message?.allowedUsers)
+        ? message.allowedUsers
+        : String(message?.allowedUsers ?? '').split(/[\r\n,]+/)
+      const next = raw.map((s) => String(s).trim()).filter(Boolean)
+      state.allowedUsers = next
+      if (typeof state.host?.storage?.set === 'function') {
+        await state.host.storage.set('allowedUsers', next)
+      }
+      return { ok: true, allowedUsers: [...state.allowedUsers] }
+    }
+
+    return { ok: false, error: `未知 UI 操作：${String(action)}` }
+  } catch (err) {
+    noteError(err)
+    return { ok: false, error: err?.message ?? String(err) }
+  }
+}
+
 /* ------------------------------ TPI 入口 ------------------------------ */
 
 export default defineTianshuPlugin({
   id: PLUGIN_ID,
   activate(host) {
     state.host = host
+    if (host?.net && !state.fetchImpl) {
+      state.fetchImpl = createHostFetchAdapter(host.net)
+    }
     state.activations += 1
     // 官方 SDK 契约（P2-13）：host.isWorker 为真时，跳过用户数据写入（audit.jsonl /
     // chat-sessions.jsonl / bridge.lock）与后台轮询，防止子会话重复写入。
@@ -445,6 +577,7 @@ export default defineTianshuPlugin({
       }
       return {
         tools: createTools(),
+        ui: { onMessage: handleUiMessage },
         dispose() {
           state.activations = Math.max(0, state.activations - 1)
           if (state.activations === 0) shutdown()
@@ -455,6 +588,7 @@ export default defineTianshuPlugin({
 
     return {
       tools: createTools(),
+      ui: { onMessage: handleUiMessage },
       dispose() {
         // 桥是进程级资源：只有最后一个会话退出时才真正停掉。
         state.activations = Math.max(0, state.activations - 1)

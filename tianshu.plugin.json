@@ -1,18 +1,21 @@
 {
-  "$tpi": "1.0",
+  "$tpi": "3.0",
   "kind": "tianshu.plugin",
   "id": "tianshu-wechat-bridge",
   "displayName": "天枢微信桥",
-  "version": "1.0.8",
+  "version": "2.0.0",
   "description": "把微信（腾讯 iLink/ClawBot）接进天枢：随宿主启动后台收消息并在能直连 serve 时自动转发，或在 GUI 会话里用工具取消息、发消息、查状态。",
   "runtime": "agent",
   "entry": "plugin/tpi/index.mjs",
-  "capabilities": ["tools", "log"],
+  "engines": { "tianshu": ">=1.0.0" },
+  "activationEvents": ["onStartupFinished", "onSessionStart", "onView:wechat-console"],
+  "capabilities": ["tools", "log", "net", "secrets", "storage", "ui", "background"],
   "contributes": {
     "tools": [
       {
         "name": "wechat_status",
-        "description": "查看微信桥状态：运行模式（完整桥/工具模式）、是否已扫码绑定、缓冲消息数、最近收发时间。排查「微信没反应」时先调它。"
+        "description": "查看微信桥状态：运行模式（完整桥/工具模式）、是否已扫码绑定、缓冲消息数、最近收发时间。排查「微信没反应」时先调它。",
+        "readOnly": true
       },
       {
         "name": "wechat_inbox",
@@ -23,8 +26,42 @@
         "description": "主动发一条微信消息。to 省略时发给最近一条入站消息的发信人。发送有 ≥2 秒最小间隔（iLink 限流）。"
       }
     ],
-    "lifecycle": []
+    "lifecycle": [],
+    "providers": [],
+    "subagents": [],
+    "workflowNodes": [],
+    "sidecars": [],
+    "ui": {
+      "views": [
+        {
+          "id": "wechat-console",
+          "title": "微信桥控制台",
+          "entry": "plugin/tpi/views/console.html",
+          "coi": true,
+          "fullBleed": true,
+          "retainContextWhenHidden": false
+        }
+      ],
+      "navigation": [
+        {
+          "view": "wechat-console",
+          "label": "微信桥"
+        }
+      ]
+    }
   },
-  "permissions": { "fs": true, "net": true },
-  "engines": { "tianshu": ">=4.0.2 <5.0.0" }
+  "permissions": {
+    "net": {
+      "hosts": ["ilinkai.weixin.qq.com", "*.cdn.weixin.qq.com", "*.qpic.cn"],
+      "useHostProxy": true,
+      "loopback": [
+        {
+          "port": 3210,
+          "label": "天枢本地 Serve（自动转发桥）",
+          "protocols": ["http"]
+        }
+      ],
+      "secretHeaders": []
+    }
+  }
 }

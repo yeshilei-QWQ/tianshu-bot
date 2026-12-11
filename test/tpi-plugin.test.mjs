@@ -72,12 +72,16 @@ async function waitFor(predicate, timeoutMs = 3000) {
 
 /* ------------------------------ 清单契约 ------------------------------ */
 
-test('清单：$tpi/kind/runtime/entry 符合 TPI 1.0', () => {
-  assert.equal(manifest.$tpi, '1.0')
+test('清单：$tpi/kind/runtime/entry 符合 TPI 3.0', () => {
+  assert.equal(manifest.$tpi, '3.0')
   assert.equal(manifest.kind, 'tianshu.plugin')
   assert.equal(manifest.runtime, 'agent')
+  assert.equal(manifest.version, '2.0.0')
   assert.equal(manifest.entry, 'plugin/tpi/index.mjs')
   assert.ok(existsSync(join(repoRoot, manifest.entry)), '清单 entry 指向的入口必须存在')
+  for (const v of manifest.contributes?.ui?.views ?? []) {
+    assert.ok(existsSync(join(repoRoot, v.entry)), `UI 视图入口必须存在：${v.entry}`)
+  }
 })
 
 test('清单：id 与入口 defineTianshuPlugin({id}) 一致', () => {
@@ -88,7 +92,8 @@ test('清单：id 与入口 defineTianshuPlugin({id}) 一致', () => {
 test('清单：只有 schema 允许的顶层字段', () => {
   const allowed = new Set([
     '$tpi', 'kind', 'id', 'displayName', 'version', 'description', 'runtime',
-    'entry', 'capabilities', 'contributes', 'permissions', 'supersedes', 'builtin', 'engines',
+    'entry', 'activationEvents', 'capabilities', 'contributes', 'permissions',
+    'supersedes', 'builtin', 'engines',
   ])
   for (const key of Object.keys(manifest)) {
     assert.ok(allowed.has(key), `清单出现 schema 白名单外的字段：${key}`)
@@ -100,16 +105,20 @@ test('清单：只有 schema 允许的顶层字段', () => {
 
 test('清单：capabilities 与 permissions 成对且取值合法', () => {
   assert.ok(manifest.capabilities.includes('tools'), '贡献工具必须声明 tools')
+  const knownCaps = [
+    'tools', 'storage', 'account', 'embeddings', 'sidePathLLM',
+    'promptContext', 'transcripts', 'log', 'net', 'secrets', 'ui', 'background',
+  ]
   for (const cap of manifest.capabilities) {
-    assert.ok(
-      ['tools', 'storage', 'account', 'embeddings', 'sidePathLLM', 'promptContext', 'transcripts', 'log'].includes(cap),
-      `未知能力：${cap}`,
-    )
+    assert.ok(knownCaps.includes(cap), `未知能力：${cap}`)
   }
-  for (const [key, value] of Object.entries(manifest.permissions)) {
-    assert.ok(['fs', 'net', 'shell'].includes(key), `permissions 出现未知键：${key}`)
-    assert.equal(typeof value, 'boolean', `permissions.${key} 必须是布尔`)
-  }
+  assert.equal(manifest.permissions?.shell, undefined, '严禁声明 shell 权限')
+  assert.equal(typeof manifest.permissions?.net, 'object')
+  assert.ok(Array.isArray(manifest.permissions.net.hosts))
+  assert.ok(manifest.permissions.net.hosts.includes('ilinkai.weixin.qq.com'))
+  assert.equal(manifest.permissions.net.useHostProxy, true)
+  assert.ok(Array.isArray(manifest.permissions.net.loopback))
+  assert.ok(Array.isArray(manifest.permissions.net.secretHeaders))
 })
 
 test('清单与入口的工具名一一对应', () => {
@@ -325,6 +334,67 @@ test('P2-18 + P1-2 + P2-12: 未绑定态释放 bridge.lock；出站白名单拒�
     if (prev === undefined) delete process.env.TIANSHU_BOT_PLUGIN_CONFIG
     else process.env.TIANSHU_BOT_PLUGIN_CONFIG = prev
     rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('TPI 3.0 宿主能力：host.net + host.secrets + ui.onMessage (getState/saveAllowedUsers/unbind)', async () => {
+  const secretMap = new Map([
+    ['ilink_credentials', JSON.stringify({
+      bot_token: 'secret-tok',
+      baseurl: 'https://ilinkai.weixin.qq.com',
+      ilink_bot_id: 'bot-12345678',
+    })],
+  ])
+  const storageMap = new Map()
+  const netCalls = []
+
+  mod.__setDeps({
+    startBridge: async () => ({ ok: false, reason: 'no-serve-target' }),
+    startInboxPoller: async () => {},
+  })
+
+  try {
+    const contribution = mod.default.activate({
+      log: { debug() {}, warn() {} },
+      net: {
+        async fetch(url, init) {
+          netCalls.push({ url, init })
+          return { status: 200, url, headers: {}, body: '{"ret":0}' }
+        },
+      },
+      secrets: {
+        async get(k) { return secretMap.get(k) ?? null },
+        async set(k, v) { secretMap.set(k, v) },
+        async delete(k) { secretMap.delete(k) },
+      },
+      storage: {
+        async get(k) { return storageMap.get(k) },
+        async set(k, v) { storageMap.set(k, v) },
+      },
+    })
+
+    assert.equal(typeof contribution.ui?.onMessage, 'function', 'TPI 3.0 应返回 ui.onMessage')
+    assert.ok(await waitFor(() => mod.__state().mode === 'toolset'))
+
+    const s1 = await contribution.ui.onMessage({}, { type: 'getState' })
+    assert.equal(s1.ok, true)
+    assert.equal(s1.bound, true)
+    assert.equal(s1.botId, 'bot-12…')
+
+    const saved = await contribution.ui.onMessage({}, { type: 'saveAllowedUsers', allowedUsers: ['u1', 'u2'] })
+    assert.equal(saved.ok, true)
+    assert.deepEqual(saved.allowedUsers, ['u1', 'u2'])
+    assert.deepEqual(storageMap.get('allowedUsers'), ['u1', 'u2'])
+
+    const unbound = await contribution.ui.onMessage({}, { type: 'unbind' })
+    assert.equal(unbound.ok, true)
+    assert.equal(unbound.bound, false)
+    assert.equal(secretMap.has('ilink_credentials'), false)
+    assert.equal(existsSync(join(tmp, 'credentials.json')), false, 'host.secrets 模式不得落明文 credentials.json')
+
+    contribution.dispose()
+  } finally {
+    mod.__setDeps()
   }
 })
 

@@ -91,7 +91,7 @@ const compatMissing = ['tpi', 'core', 'platforms'].filter((k) => !(k in compat))
 if (compatMissing.length === 0) ok('compatibility 必填字段齐全')
 else bad('compatibility 缺字段', compatMissing.join(', '))
 
-if (['1.0', '2.0'].includes(compat.tpi)) ok('compatibility.tpi ∈ {1.0, 2.0}', String(compat.tpi))
+if (['1.0', '2.0', '3.0'].includes(compat.tpi)) ok('compatibility.tpi ∈ {1.0, 2.0, 3.0}', String(compat.tpi))
 else bad('compatibility.tpi', String(compat.tpi))
 
 if (typeof compat.core === 'string' && compat.core.length >= 1 && compat.core.length <= 200) {
@@ -151,9 +151,17 @@ const engines = manifest.engines?.tianshu
 if (!engines || compat.core === engines) ok('compatibility.core = 清单 engines.tianshu', String(engines))
 else bad('core 不一致', `${compat.core} ≠ ${engines}`)
 
+function canonicalize(v) {
+  if (Array.isArray(v)) return v.map(canonicalize)
+  if (v && typeof v === 'object') {
+    return Object.fromEntries(Object.keys(v).sort().map((k) => [k, canonicalize(v[k])]))
+  }
+  return v
+}
+
 const perms = manifest.permissions ?? {}
 const expectedDigest = createHash('sha256')
-  .update(JSON.stringify(Object.fromEntries(Object.entries(perms).sort())))
+  .update(JSON.stringify(canonicalize(perms)))
   .digest('hex')
 if (release.permission_digest === expectedDigest) ok('permission_digest 与清单权限复算一致')
 else bad('permission_digest 不符', `${release.permission_digest} ≠ ${expectedDigest}`)

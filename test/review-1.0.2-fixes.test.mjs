@@ -21,10 +21,12 @@ import { createInboxBuffer, startInboxPoller, sendChunkedText, createSendPacer }
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 
-test('1.0.6 G01: tianshu.plugin.json 收窄权限为 fs/net（无 shell）且版本为合法 SemVer', () => {
+test('1.0.6 G01: tianshu.plugin.json 收窄权限为 net 对象（无 shell）且版本为合法 SemVer', () => {
   const manifest = JSON.parse(readFileSync(join(ROOT, 'tianshu.plugin.json'), 'utf8'))
   assert.match(manifest.version, /^\d+\.\d+\.\d+$/)
-  assert.deepEqual(manifest.permissions, { fs: true, net: true })
+  assert.equal(manifest.permissions?.shell, undefined)
+  assert.equal(typeof manifest.permissions?.net, 'object')
+  assert.ok(Array.isArray(manifest.permissions?.net?.hosts))
 })
 
 test('P1-3 + P2-3 + P2-4 + P2-8: 审批编号关联、纯图片不消费、入口白名单守卫与中文/英文同意词', async () => {

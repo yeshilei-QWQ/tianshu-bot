@@ -47,16 +47,19 @@ if (!existsSync(MANIFEST)) {
   }
 }
 
+let isV3 = false
 if (manifest) {
+  isV3 = manifest.$tpi === '3.0'
   const allowedTop = new Set([
     '$tpi', 'kind', 'id', 'displayName', 'version', 'description', 'runtime',
     'entry', 'capabilities', 'contributes', 'permissions', 'supersedes', 'builtin', 'engines',
+    ...(isV3 ? ['activationEvents', 'author', 'homepage', 'repository', 'license', 'icon', 'keywords'] : []),
   ])
   const extra = Object.keys(manifest).filter((k) => !allowedTop.has(k))
   if (extra.length === 0) ok('顶层字段都在 schema 白名单内')
   else bad('顶层字段越界', extra.join(', '))
 
-  if (manifest.$tpi === '1.0') ok('$tpi = 1.0')
+  if (['1.0', '3.0'].includes(manifest.$tpi)) ok('$tpi 合法', manifest.$tpi)
   else bad('$tpi', String(manifest.$tpi))
 
   if (manifest.kind === 'tianshu.plugin') ok('kind = tianshu.plugin')
@@ -86,7 +89,10 @@ if (manifest) {
   if (semverPattern.test(versionStr) && versionStr.length <= 32) ok('version 是稳定 SemVer', manifest.version)
   else bad('version 格式', String(manifest.version))
 
-  const caps = new Set(['tools', 'storage', 'account', 'embeddings', 'sidePathLLM', 'promptContext', 'transcripts', 'log'])
+  const caps = new Set([
+    'tools', 'storage', 'account', 'embeddings', 'sidePathLLM', 'promptContext', 'transcripts', 'log',
+    ...(isV3 ? ['net', 'secrets', 'ui', 'background'] : []),
+  ])
   const capList = manifest.capabilities ?? []
   const badCaps = capList.filter((c) => !caps.has(c))
   if (badCaps.length === 0) ok('capabilities 取值合法')
@@ -96,11 +102,41 @@ if (manifest) {
   else bad('capabilities 缺 tools')
 
   const permObj = manifest.permissions ?? {}
-  const permKeys = Object.keys(permObj)
-  const badPerm = permKeys.filter((k) => !['fs', 'net', 'shell'].includes(k))
-  const nonBool = permKeys.filter((k) => typeof permObj[k] !== 'boolean')
-  if (badPerm.length === 0 && nonBool.length === 0) ok('permissions 是 fs/net/shell 布尔')
-  else bad('permissions 非法', [...badPerm, ...nonBool].join(', '))
+  if (isV3) {
+    const permKeys = Object.keys(permObj)
+    const badPerm = permKeys.filter((k) => !['fs', 'net', 'shell'].includes(k))
+    const netValid = permObj.net === undefined || (typeof permObj.net === 'object' && permObj.net !== null && !Array.isArray(permObj.net))
+    if (badPerm.length === 0 && netValid) ok('permissions 符合 TPI 3.0')
+    else bad('permissions 非法', [...badPerm, ...(netValid ? [] : ['net'])].join(', '))
+  } else {
+    const permKeys = Object.keys(permObj)
+    const badPerm = permKeys.filter((k) => !['fs', 'net', 'shell'].includes(k))
+    const nonBool = permKeys.filter((k) => typeof permObj[k] !== 'boolean')
+    if (badPerm.length === 0 && nonBool.length === 0) ok('permissions 是 fs/net/shell 布尔')
+    else bad('permissions 非法', [...badPerm, ...nonBool].join(', '))
+  }
+
+  if (isV3 && manifest.activationEvents !== undefined) {
+    if (Array.isArray(manifest.activationEvents) && manifest.activationEvents.every((e) => typeof e === 'string')) {
+      ok('activationEvents 格式合法', `${manifest.activationEvents.length} 条`)
+    } else {
+      bad('activationEvents 格式非法')
+    }
+  }
+
+  const uiViews = manifest.contributes?.ui?.views ?? []
+  if (isV3 && uiViews.length > 0) {
+    const badViews = []
+    for (const v of uiViews) {
+      if (!v || typeof v.id !== 'string' || typeof v.entry !== 'string') {
+        badViews.push(String(v?.id ?? 'unknown'))
+      } else if (!existsSync(join(ROOT, v.entry))) {
+        badViews.push(`${v.id}: 缺少 ${v.entry}`)
+      }
+    }
+    if (badViews.length === 0) ok('contributes.ui.views 入口文件均存在', `${uiViews.length} 个`)
+    else bad('contributes.ui.views 校验失败', badViews.join('; '))
+  }
 
   const tools = manifest.contributes?.tools ?? []
   const badTool = tools.filter((t) => typeof t.name !== 'string' || t.name.length > 64
@@ -188,7 +224,7 @@ process.env.TIANSHU_BOT_PLUGIN_CONFIG = cfgPath
 let contribution = null
 try {
   // 宿主的行为顺序：先注入 __tianshuTPI，再 import 入口。
-  globalThis.__tianshuTPI = { version: '1.0', defineTianshuPlugin: (spec) => spec }
+  globalThis.__tianshuTPI = { version: isV3 ? '3.0' : '1.0', defineTianshuPlugin: (spec) => spec }
   const mod = await import(pathToFileURL(entryAbs).href)
   const plugin = mod.default ?? mod.plugin
 
@@ -202,10 +238,15 @@ try {
 
     if (typeof plugin.activate === 'function') {
       ok('入口暴露 activate()')
-      contribution = plugin.activate({ log: { debug() {}, warn() {} } })
+      contribution = plugin.activate({ log: { debug() {}, info() {}, warn() {}, error() {} } })
 
       if (Array.isArray(contribution?.tools)) ok('activate 返回 tools 数组')
       else bad('activate 返回 tools 数组')
+
+      if (isV3 && (manifest.contributes?.ui?.views?.length ?? 0) > 0) {
+        if (typeof contribution?.ui?.onMessage === 'function') ok('activate 返回 ui.onMessage')
+        else bad('activate 缺 ui.onMessage')
+      }
 
       const provided = (contribution?.tools ?? []).map((t) => t.name).sort()
       const declared = (manifest.contributes?.tools ?? []).map((t) => t.name).sort()

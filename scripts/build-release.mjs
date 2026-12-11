@@ -10,7 +10,7 @@
 //   node scripts/build-release.mjs --publisher-id <id> [--version 1.0.0] [--release-id rel_xxx]
 // 产物：dist/release/<文件树>，之后由 scripts/pack-release.ps1 打成 ZIP。
 
-import { readFileSync, writeFileSync, mkdirSync, copyFileSync, existsSync, rmSync } from 'node:fs'
+import { readFileSync, writeFileSync, mkdirSync, copyFileSync, existsSync, rmSync, readdirSync, statSync } from 'node:fs'
 import { join, dirname, resolve, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createHash } from 'node:crypto'
@@ -32,6 +32,8 @@ if (!publisherId || publisherId === 'PLACEHOLDER') {
   process.exit(2)
 }
 
+const manifest = JSON.parse(readFileSync(join(ROOT, 'tianshu.plugin.json'), 'utf8'))
+
 /* ------------------------------ 依赖闭包 ------------------------------ */
 
 const seen = new Set()
@@ -48,7 +50,25 @@ function walk(abs) {
   }
 }
 
-walk(join(ROOT, 'plugin/tpi/index.mjs'))
+walk(join(ROOT, manifest.entry ?? 'plugin/tpi/index.mjs'))
+
+const uiFiles = []
+const uiViews = manifest.contributes?.ui?.views ?? []
+for (const view of uiViews) {
+  if (!view?.entry) continue
+  const entryAbs = join(ROOT, view.entry)
+  if (!existsSync(entryAbs)) {
+    missing.push(String(view.entry).replace(/\\/g, '/'))
+    continue
+  }
+  const viewDir = dirname(entryAbs)
+  for (const name of readdirSync(viewDir)) {
+    const abs = join(viewDir, name)
+    if (statSync(abs).isFile() && /\.(html|mjs|js|css)$/i.test(name)) {
+      uiFiles.push(abs)
+    }
+  }
+}
 
 if (missing.length > 0) {
   console.error('依赖缺失，不能打包：', missing.join(', '))
@@ -64,14 +84,26 @@ const licenseFile = existsSync(join(ROOT, 'LICENSE')) ? ['LICENSE'] : []
 // 无二维码库时降级为打印链接，因此可独立运行。
 const setupFiles = ['config.example.json', 'SETUP.md', 'bin/ilink-login.mjs']
   .filter((rel) => existsSync(join(ROOT, rel)))
-const packageFiles = ['tianshu.plugin.json', ...licenseFile, ...setupFiles, ...[...seen].map(relOf)].sort()
+const packageFiles = [...new Set([
+  'tianshu.plugin.json',
+  ...licenseFile,
+  ...setupFiles,
+  ...[...seen, ...uiFiles].map(relOf),
+])].sort()
 
 /* ------------------------------ 发行记录 ------------------------------ */
 
-const manifest = JSON.parse(readFileSync(join(ROOT, 'tianshu.plugin.json'), 'utf8'))
+function canonicalize(v) {
+  if (Array.isArray(v)) return v.map(canonicalize)
+  if (v && typeof v === 'object') {
+    return Object.fromEntries(Object.keys(v).sort().map((k) => [k, canonicalize(v[k])]))
+  }
+  return v
+}
+
 const permissions = manifest.permissions ?? {}
-// JCS 规范化：键排序、无多余空白（本清单的 permissions 是平铺对象，等价于此实现）
-const jcs = JSON.stringify(Object.fromEntries(Object.entries(permissions).sort()))
+// JCS 规范化：递归键排序、无多余空白
+const jcs = JSON.stringify(canonicalize(permissions))
 const permissionDigest = createHash('sha256').update(jcs).digest('hex')
 
 const sourceCommit = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: ROOT }).toString().trim()

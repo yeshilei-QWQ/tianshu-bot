@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>微信桥控制台</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --bg: var(--tianshu-bg-primary, #111318);
+      --card: var(--tianshu-bg-secondary, #1a1d24);
+      --border: var(--tianshu-border-color, #2a2f3a);
+      --text: var(--tianshu-text-primary, #e6e9ef);
+      --muted: var(--tianshu-text-secondary, #9aa3b2);
+      --accent: var(--tianshu-accent-color, #4c8dff);
+      --danger: var(--tianshu-danger-color, #e05252);
+      --ok: var(--tianshu-success-color, #3fb950);
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 16px;
+      font-family: var(--tianshu-font-sans, system-ui, -apple-system, sans-serif);
+      font-size: 13px;
+      line-height: 1.5;
+      background: var(--bg);
+      color: var(--text);
+    }
+    h1 { font-size: 16px; margin: 0 0 12px; }
+    h2 { font-size: 13px; margin: 0 0 8px; color: var(--muted); font-weight: 600; }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 12px;
+      margin-bottom: 12px;
+    }
+    .row { display: flex; justify-content: space-between; gap: 8px; margin: 4px 0; }
+    .label { color: var(--muted); }
+    .badge {
+      display: inline-block;
+      padding: 1px 8px;
+      border-radius: 999px;
+      font-size: 12px;
+      border: 1px solid var(--border);
+    }
+    .badge.ok { color: var(--ok); border-color: var(--ok); }
+    .badge.warn { color: var(--danger); border-color: var(--danger); }
+    .actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
+    button {
+      background: var(--accent);
+      color: #fff;
+      border: none;
+      border-radius: 6px;
+      padding: 6px 12px;
+      font-size: 12px;
+      cursor: pointer;
+    }
+    button.secondary {
+      background: transparent;
+      color: var(--text);
+      border: 1px solid var(--border);
+    }
+    button.danger { background: var(--danger); }
+    button:disabled { opacity: 0.5; cursor: not-allowed; }
+    textarea {
+      width: 100%;
+      min-height: 76px;
+      background: var(--bg);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 8px;
+      font-family: var(--tianshu-font-mono, ui-monospace, monospace);
+      font-size: 12px;
+      resize: vertical;
+    }
+    .hint { color: var(--muted); font-size: 12px; margin-top: 6px; }
+    .qr-box {
+      margin-top: 10px;
+      padding: 10px;
+      border: 1px dashed var(--border);
+      border-radius: 6px;
+      word-break: break-all;
+    }
+    .err { color: var(--danger); font-size: 12px; margin-top: 6px; }
+  </style>
+</head>
+<body>
+  <h1>微信桥控制台</h1>
+
+  <section class="card">
+    <h2>连接状态</h2>
+    <div class="row"><span class="label">运行模式</span><span id="mode">-</span></div>
+    <div class="row"><span class="label">绑定状态</span><span id="boundBadge" class="badge">-</span></div>
+    <div class="row"><span class="label">Bot ID</span><span id="botId">-</span></div>
+    <div class="row"><span class="label">缓冲消息</span><span id="inboxSize">0</span></div>
+    <div class="row"><span class="label">最近入站</span><span id="lastInbound">无</span></div>
+    <div class="row"><span class="label">最近出站</span><span id="lastOutbound">无</span></div>
+    <div id="lastError" class="err" hidden></div>
+    <div class="actions">
+      <button id="refreshBtn" class="secondary" type="button">刷新状态</button>
+      <button id="loginBtn" type="button">扫码绑定</button>
+      <button id="unbindBtn" class="danger" type="button" hidden>解绑微信</button>
+    </div>
+    <div id="qrBox" class="qr-box" hidden>
+      <div id="qrStatus" class="hint">请使用微信扫描下方链接对应的二维码完成绑定：</div>
+      <div id="qrUrl"></div>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>允许对话的微信用户（allowedUsers）</h2>
+    <textarea id="allowedInput" placeholder="每行一个 chatId；留空表示全部拒绝（fail-closed）"></textarea>
+    <div class="actions">
+      <button id="saveAllowedBtn" type="button">保存白名单</button>
+    </div>
+    <div id="saveHint" class="hint"></div>
+  </section>
+
+  <script type="module" src="./console.mjs"></script>
+</body>
+</html>
