@@ -84,7 +84,7 @@ function noteError(err) {
  *
  * 为什么必须有：插件的安装形态是整仓克隆/复制，而 config.local.json 在 .gitignore
  * 里，装完必然是缺的。没有兜底就会"装了个什么都不做的插件"。这里 serve 目标留空，
- * 交给 resolveServeTarget 从宿主进程的 `--port` + `RIVET_SERVER_TOKEN` 探测。
+ * 未填写 config.local.json 时自动落入工具模式，不会读取宿主进程环境变量。
  */
 export function defaultConfig() {
   return {
@@ -136,7 +136,7 @@ async function bootstrap(token) {
     config = loadConfig(configPath)
   } catch {
     config = defaultConfig()
-    note(`未找到配置（${configPath}），改用内置默认：serve 目标按宿主进程探测`)
+    note(`未找到配置（${configPath}），改用内置默认配置`)
   }
 
   const stateDir = absFromRoot(config.stateDir ?? './.state')

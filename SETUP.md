@@ -12,12 +12,8 @@
 | 运行中的 serve | 本机 `127.0.0.1:<port>`，带 Bearer token | 桌面端自带 sidecar，也可 `rivet serve --port 3210` |
 | Node | ≥ 20.3（用到 `AbortSignal.timeout` / `AbortSignal.any`） | `node -v` |
 
-`serve` 的地址和 token 有两种来源，插件按这个顺序找：
-
-1. 宿主进程的 `--port` + 环境变量 `RIVET_SERVER_TOKEN`（插件随宿主启动时）
-2. 配置文件里的 `serve.baseUrl` / `serve.token`
-
-桌面端 sidecar 的端口每次启动会变，token 在它的数据目录里（`server-info.json`）。
+`serve` 的地址和鉴权信息由配置文件里的 `serve.baseUrl` / `serve.token` 提供（插件不读取宿主进程环境变量）。
+未配置 `serve` 时，插件自动以工具模式运行（通过 `wechat_inbox` / `wechat_send` / `wechat_status` 交互）。
 
 ## 二、写配置
 
@@ -47,8 +43,8 @@
 - `serve.cwd` 是 agent 的工作区。**不要填用户主目录**——微信消息会驱动 agent 在这里跑命令。
 - `channels.ilink.allowedUsers` **必填**：默认空数组 `[]` 表示**全拒（fail-closed）**，且**不支持通配符**（如 `"*"` 无效），只有显式列在数组里的 `chatId` 才会被放行。
   - 获取 `chatId` 的方法：查看 `<stateDir>/chat-sessions.jsonl`（默认 `./.state/chat-sessions.jsonl`），每行一条 JSON 记录，其中的 `"chatId"` 字段值即为要填入的 ID。
-- `channels.ilink.stateDir` 必须与扫码脚本写入的位置一致，否则插件读不到凭据，会显示「未绑定」。
-  扫码脚本的缺省是 `~/.dsh/tianshu-ilink`（可用 `DSH_HOME` 改），所以这里也写同一个目录最省事。
+- `channels.ilink.stateDir` 必须与扫码脚本写入的位置一致，否则插件读不到登录态，会显示「未绑定」。
+  扫码脚本的缺省是插件目录下的 `./.state/tianshu-ilink`，与配置里写同一个目录最省事。
 - 配置里的相对路径按**包根**解析，不是按进程 cwd。
 
 ## 三、扫码绑定微信
@@ -57,10 +53,10 @@
 node bin/ilink-login.mjs
 ```
 
-- 缺省把凭据写进 `~/.dsh/tianshu-ilink/credentials.json`；要换位置就传路径：`node bin/ilink-login.mjs D:/my/state`
+- 缺省把登录态写进 `./.state/tianshu-ilink/ilink-session.json`；要换位置就传路径：`node bin/ilink-login.mjs D:/my/state`
 - 终端会打印二维码；`bin/ilink-login.mjs` 会尝试加载可选依赖 `qrcode-generator`（发行包内不捆绑第三方依赖目录），若环境未安装该包会自动降级为打印登录链接，用手机打开同样能扫
 - 手机路径：微信 → 设置 → 插件 → ClawBot → 扫一扫
-- 成功后回写到 `credentials.json`，之后重启插件生效
+- 成功后回写到 `ilink-session.json`，之后重启插件生效
 
 ## 四、起插件 / 装插件
 
@@ -95,5 +91,5 @@ node src/main.mjs --config config.local.json
 ## 七、已知限制
 
 - **Node 版本下限**：插件清单 `tianshu.plugin.json` 仅能声明宿主版本（`engines.tianshu`），无法表达 Node 版本；本插件实际要求 **Node ≥ 20.3**（依赖 `AbortSignal.any`）。
-- **Windows 下 `credentials.json` / `updates-buf.json` 权限说明**：Windows 上 Node 的 `0o600` 文件权限位不生效，且插件不拉起外部子进程（满足安全门禁 G01），访问控制依赖父目录 ACL。请将 `stateDir` 放在仅当前用户可读写的目录（如默认 `%USERPROFILE%\.dsh\tianshu-ilink`），避免对其他用户开放读取权限。
+- **Windows 下 `ilink-session.json` / `updates-buf.json` 权限说明**：Windows 上 Node 的 `0o600` 文件权限位不生效，且插件不拉起外部子进程（满足安全门禁 G01），访问控制依赖父目录 ACL。请将 `stateDir` 放在仅当前用户可读写的目录，避免对其他用户开放读取权限。
 - **可选依赖 `qrcode-generator`**：`bin/ilink-login.mjs` 仅在生成终端字符二维码时尝试加载包外可选依赖 `qrcode-generator`；未安装时自动降级为打印链接，不影响绑定。

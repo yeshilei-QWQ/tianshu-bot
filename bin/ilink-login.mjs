@@ -2,7 +2,7 @@
 /**
  * tianshu-bot 微信扫码登录（ClawBot/iLink 官方通道）。
  * 手机端前置：微信「设置 → 插件 → ClawBot」（iOS ≥ 8.0.70；安卓灰度中）。
- * 凭据写入状态目录（默认 ~/.dsh/tianshu-ilink/credentials.json），通道启动后自动读取。
+ * 状态写入插件状态目录（默认 ./.state/tianshu-ilink/ilink-session.json），通道启动后自动读取。
  *
  * 用法：node bin/ilink-login.mjs [stateDir]
  *
@@ -170,7 +170,7 @@ async function main() {
           ilink_bot_id: status.ilink_bot_id, ilink_user_id: status.ilink_user_id,
           loggedInAt: Date.now(),
         })
-        console.log(`\n🎉 登录成功！凭据已保存：${store.dir}/credentials.json`)
+        console.log(`\n🎉 登录成功！状态已保存：${store.dir}/ilink-session.json`)
         console.log('   重启 tianshu-bot 后 ilink 通道自动生效。')
         return
       }

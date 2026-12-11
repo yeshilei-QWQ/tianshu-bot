@@ -3,7 +3,7 @@
   "kind": "tianshu.plugin",
   "id": "tianshu-wechat-bridge",
   "displayName": "天枢微信桥",
-  "version": "1.0.9",
+  "version": "1.0.10",
   "description": "把微信（腾讯 iLink/ClawBot）接进天枢：随宿主启动后台收消息并在能直连 serve 时自动转发，或在 GUI 会话里用工具取消息、发消息、查状态。",
   "runtime": "agent",
   "entry": "plugin/tpi/index.mjs",

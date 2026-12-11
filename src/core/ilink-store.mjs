@@ -1,16 +1,16 @@
-// ilink-creds.mjs — 微信 iLink 凭据/游标存储（0600 权限 + 原子写）
-// 参考 dsh-clawbot src/creds.mjs。tianshu-bot 复用自家 ChatSessionStore 做会话映射，
-// 因此这里只存凭据 credentials.json + getupdates 游标 updates-buf.json。
+// ilink-store.mjs — 微信 iLink 会话/游标存储（0600 权限 + 原子写）
+// 仅在插件自有 stateDir 内读写 ilink-session.json 与 updates-buf.json，不访问宿主主目录。
 
 import fs from 'node:fs'
-import os from 'node:os'
 import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 
-/** 解析状态目录：优先显式 stateDir，其次 $DSH_HOME，最后 ~/.dsh。 */
+const PACKAGE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..')
+
+/** 解析状态目录：优先显式 stateDir，缺省落到插件自身目录的 .state/tianshu-ilink。 */
 export function resolveStateDir(configStateDir) {
   if (configStateDir && String(configStateDir).trim()) return path.resolve(String(configStateDir).trim())
-  const base = process.env.DSH_HOME?.trim() || path.join(os.homedir(), '.dsh')
-  return path.join(base, 'tianshu-ilink')
+  return path.join(PACKAGE_ROOT, '.state', 'tianshu-ilink')
 }
 
 function loadJson(file, def) {
@@ -69,11 +69,10 @@ function saveJson(file, data, { restrict = false, onAclWarning } = {}) {
   return { ok: true }
 }
 
-/** 以 stateDir 为根创建状态存储。stateDir 省略时走 resolveStateDir 的缺省
- *  （$DSH_HOME/tianshu-ilink 或 ~/.dsh/tianshu-ilink）——与登录 CLI 一致。 */
+/** 以 stateDir 为根创建状态存储。stateDir 省略时落到插件自有 .state/tianshu-ilink 目录。 */
 export function createStore(stateDir, { onAclWarning } = {}) {
   const dir = resolveStateDir(stateDir)
-  const credFile = path.join(dir, 'credentials.json')
+  const credFile = path.join(dir, 'ilink-session.json')
   const bufFile = path.join(dir, 'updates-buf.json')
   let lastAclWarning = null
   let lastSavedBuf = undefined

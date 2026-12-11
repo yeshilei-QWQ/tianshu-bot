@@ -24,7 +24,7 @@ test('clearCredentials 删除凭据并返回 true', () => {
   store.saveCredentials({ bot_token: 'BT' })
   assert.equal(store.clearCredentials(), true)
   assert.equal(store.loadCredentials(), null)
-  assert.equal(existsSync(join(dir, 'credentials.json')), false)
+  assert.equal(existsSync(join(dir, 'ilink-session.json')), false)
 })
 
 test('clearCredentials 无凭据时返回 false（幂等）', () => {
@@ -49,7 +49,7 @@ test('解绑与换绑同步清空 updates 游标（P2-7 / P2-20）', () => {
 
 test('坏 JSON 按无凭据处理（不抛）', () => {
   const dir = tmpDir()
-  writeFileSync(join(dir, 'credentials.json'), '{bad')
+  writeFileSync(join(dir, 'ilink-session.json'), '{bad')
   assert.equal(createStore(dir).loadCredentials(), null)
 })
 
