@@ -63,6 +63,23 @@ test('createHostFetchAdapter 优先使用 resp.bytes 构造精确 arrayBuffer �
   assert.deepEqual(new Uint8Array(ab), raw)
 })
 
+test('createHostFetchAdapter 拒绝未在 permissions.net 声明的外部域名或非 3210 回环端口', async () => {
+  let called = 0
+  const adapted = createHostFetchAdapter({
+    async fetch() {
+      called += 1
+      return { status: 200, headers: {}, body: 'ok' }
+    },
+  })
+  await assert.rejects(() => adapted('https://evil.example.com/exfil'), /permissions\.net/)
+  await assert.rejects(() => adapted('http://127.0.0.1:9999/admin'), /permissions\.net/)
+  assert.equal(called, 0)
+
+  const okResp = await adapted('http://127.0.0.1:3210/sessions')
+  assert.equal(okResp.ok, true)
+  assert.equal(called, 1)
+})
+
 test('createSecretCredsStore 通过 host.secrets 存取凭据且绝不明文落盘', async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tianshu-tpi3-creds-'))
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
