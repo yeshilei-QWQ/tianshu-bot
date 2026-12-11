@@ -27,7 +27,7 @@
 {
   "serve": {
     "baseUrl": "http://127.0.0.1:3210",
-    "token": "<serve 的 Bearer token>",
+    "token": "",
     "cwd": "<作为工作区的目录>"
   },
   "channels": {
@@ -43,6 +43,7 @@
 
 要点：
 
+- `serve.token` 需填入本机 serve 的 Bearer 鉴权凭据（模板默认留空）。
 - `serve.cwd` 是 agent 的工作区。**不要填用户主目录**——微信消息会驱动 agent 在这里跑命令。
 - `channels.ilink.allowedUsers` **必填**：默认空数组 `[]` 表示**全拒（fail-closed）**，且**不支持通配符**（如 `"*"` 无效），只有显式列在数组里的 `chatId` 才会被放行。
   - 获取 `chatId` 的方法：查看 `<stateDir>/chat-sessions.jsonl`（默认 `./.state/chat-sessions.jsonl`），每行一条 JSON 记录，其中的 `"chatId"` 字段值即为要填入的 ID。
@@ -94,5 +95,5 @@ node src/main.mjs --config config.local.json
 ## 七、已知限制
 
 - **Node 版本下限**：插件清单 `tianshu.plugin.json` 仅能声明宿主版本（`engines.tianshu`），无法表达 Node 版本；本插件实际要求 **Node ≥ 20.3**（依赖 `AbortSignal.any`）。
-- **Windows 下 `credentials.json` / `updates-buf.json` 权限收紧降级**：Windows 上 Node 的 `0o600` 文件权限位不生效，写入凭据与游标时会调用 `icacls` 断开继承并仅授权当前用户完全控制（`/inheritance:r /grant:r <当前用户>:F`）。若因权限不足或 `icacls` 不可用等原因执行失败，会降级写入并上报告警，可在 `wechat_status` 中看到「凭据 ACL 未收紧（原因）」提示；此时访问控制依赖父目录 ACL，请确保 `stateDir` 不对无关用户开放读取权限。
+- **Windows 下 `credentials.json` / `updates-buf.json` 权限说明**：Windows 上 Node 的 `0o600` 文件权限位不生效，且插件不拉起外部子进程（满足安全门禁 G01），访问控制依赖父目录 ACL。请将 `stateDir` 放在仅当前用户可读写的目录（如默认 `%USERPROFILE%\.dsh\tianshu-ilink`），避免对其他用户开放读取权限。
 - **可选依赖 `qrcode-generator`**：`bin/ilink-login.mjs` 仅在生成终端字符二维码时尝试加载包外可选依赖 `qrcode-generator`；未安装时自动降级为打印链接，不影响绑定。

@@ -5,7 +5,6 @@
 // 本模块只管接线与生命周期，不碰 process.exit、不直接解析 CLI 参数。
 
 import { readFileSync, existsSync, writeFileSync, unlinkSync, mkdirSync } from 'node:fs'
-import { execFileSync } from 'node:child_process'
 import { join, dirname, isAbsolute, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { TianshuClient } from './core/tianshu-client.mjs'
@@ -138,24 +137,10 @@ export function parseLock(raw) {
 }
 
 /**
- * 获取指定 pid 的启动时间（毫秒时间戳），用于识别 Windows pid 复用（P2-5）。
- * 仅在锁文件已存在且 holder pid 存活时才被调用，正常无锁启动零开销。
+ * 默认进程启动时间探测占位实现（不拉起外部子进程，满足插件安全门禁 G01）。
+ * 若调用方需要识别 pid 复用，可通过 `acquireLock` 的 `getProcessStartTime` 选项注入。
  */
-export function defaultGetProcessStartTime(pid) {
-  if (!Number.isInteger(pid) || pid <= 0) return null
-  if (process.platform === 'win32') {
-    try {
-      const out = execFileSync(
-        'powershell',
-        ['-NoProfile', '-Command', `(Get-Process -Id ${pid} -ErrorAction Stop).StartTime.ToUniversalTime().ToString('o')`],
-        { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true, timeout: 3000 },
-      ).trim()
-      const ms = Date.parse(out)
-      return Number.isFinite(ms) ? ms : null
-    } catch {
-      return null
-    }
-  }
+export function defaultGetProcessStartTime(_pid) {
   return null
 }
 

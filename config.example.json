@@ -1,7 +1,7 @@
 {
   "serve": {
     "baseUrl": "http://127.0.0.1:3100",
-    "token": "REPLACE_WITH_RIVET_SERVER_TOKEN",
+    "token": "",
     "model": "deepseek-v4-flash",
     "cwd": "REPLACE_WITH_PROJECT_DIR",
     "approvalMode": "manual"

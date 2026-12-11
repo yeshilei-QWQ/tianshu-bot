@@ -5,7 +5,6 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { execFileSync } from 'node:child_process'
 
 /** 解析状态目录：优先显式 stateDir，其次 $DSH_HOME，最后 ~/.dsh。 */
 export function resolveStateDir(configStateDir) {
@@ -25,11 +24,15 @@ function loadJson(file, def) {
 /**
  * 尽力把凭据/游标文件收窄到「只有当前用户可读写」，并返回收紧结果（P2-16）。
  *
- * Windows 上 Node 的 `{ mode: 0o600 }` 是 no-op，需用 icacls 断开继承并仅授权当前用户；
- * 失败时不中断写入，但返回 `{ ok: false, reason }` 供上层告警与状态展示。
+ * POSIX 上通过 `chmodSync(0o600)` 收紧；Windows 上 Node 的 `{ mode: 0o600 }` 为 no-op，
+ * 且插件安全门禁禁止内置拉起外部子进程（G01），默认返回降级提示依赖父目录 ACL，
+ * 仅在调用方显式注入 `execFile` 时执行外部收紧命令。
  */
-export function tightenAcl(file, { execFile = execFileSync } = {}) {
+export function tightenAcl(file, { execFile } = {}) {
   if (process.platform === 'win32') {
+    if (typeof execFile !== 'function') {
+      return { ok: false, reason: 'Windows 插件模式不调用外部子进程，请确保 stateDir 父目录仅对当前用户可读' }
+    }
     const user = process.env.USERNAME
     if (!user) return { ok: false, reason: '缺少 USERNAME 环境变量' }
     try {
