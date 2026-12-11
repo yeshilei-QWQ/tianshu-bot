@@ -157,7 +157,7 @@ async function main() {
         break
       case 'scaned_but_redirect':
         if (status.redirect_host) {
-          apiBaseUrl = `https://${status.redirect_host}`
+          apiBaseUrl = ilink.validateIlinkBaseUrl(`https://${status.redirect_host}`)
           console.log(`\n🔄 服务器要求切换轮询节点：${status.redirect_host}`)
         }
         break

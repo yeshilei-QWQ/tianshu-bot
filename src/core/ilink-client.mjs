@@ -8,6 +8,41 @@ import { createDecipheriv, randomBytes, randomUUID } from 'node:crypto'
 
 export const DEFAULT_BASE_URL = 'https://ilinkai.weixin.qq.com'
 
+/** 校验 iLink 服务基础地址：仅允许 HTTPS 与微信官方域名，防止配置/重定向劫持泄露凭据。 */
+export function validateIlinkBaseUrl(rawUrl) {
+  let u
+  try {
+    u = new URL(String(rawUrl ?? ''))
+  } catch {
+    throw new Error(`非法的 iLink 服务地址：${rawUrl}`)
+  }
+  if (u.protocol !== 'https:') {
+    throw new Error(`iLink 服务地址必须使用 HTTPS：${rawUrl}`)
+  }
+  const host = u.hostname.toLowerCase()
+  if (host !== 'ilinkai.weixin.qq.com' && !host.endsWith('.weixin.qq.com')) {
+    throw new Error(`非法的 iLink 域名（仅允许 *.weixin.qq.com）：${host}`)
+  }
+  return u.toString().replace(/\/$/, '')
+}
+
+function resolveRequestBaseUrl(baseUrl, fetchImpl) {
+  if (fetchImpl === fetch) {
+    return `${validateIlinkBaseUrl(baseUrl)}/`
+  }
+  let u
+  try {
+    u = new URL(String(baseUrl ?? ''))
+  } catch {
+    throw new Error(`非法的 iLink 服务地址：${baseUrl}`)
+  }
+  if (u.protocol !== 'https:') {
+    throw new Error(`iLink 服务地址必须使用 HTTPS：${baseUrl}`)
+  }
+  const normalized = u.toString()
+  return normalized.endsWith('/') ? normalized : `${normalized}/`
+}
+
 const ILINK_APP_ID = 'bot'
 const ILINK_SCHEME = 'ilink_bot_token' // iLink 协议固定头值枚举（非密钥）
 const ILINK_APP_CLIENT_VERSION = (2 << 16) | (4 << 8) | 6 // 对齐官方 2.4.6
@@ -52,7 +87,7 @@ function buildBaseInfo(botAgent) {
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
 async function apiPost({ baseUrl, endpoint, body, token, timeoutMs, signal, lenientAbort = false, fetchImpl = fetch }) {
-  const base = baseUrl.endsWith('/') ? baseUrl : `${baseUrl}/`
+  const base = resolveRequestBaseUrl(baseUrl, fetchImpl)
   const controller = timeoutMs ? new AbortController() : undefined
   const t = controller ? setTimeout(() => controller.abort(), timeoutMs) : undefined
   const signals = [signal, controller?.signal].filter(Boolean)
@@ -61,6 +96,7 @@ async function apiPost({ baseUrl, endpoint, body, token, timeoutMs, signal, leni
       method: 'POST',
       headers: buildHeaders({ token }),
       body: JSON.stringify(body),
+      redirect: 'error',
       ...(signals.length ? { signal: AbortSignal.any(signals) } : {}),
     })
     const raw = await res.text()
@@ -80,7 +116,7 @@ async function apiPost({ baseUrl, endpoint, body, token, timeoutMs, signal, leni
 }
 
 async function apiGet({ baseUrl, endpoint, timeoutMs, fetchImpl = fetch }) {
-  const base = baseUrl.endsWith('/') ? baseUrl : `${baseUrl}/`
+  const base = resolveRequestBaseUrl(baseUrl, fetchImpl)
   const controller = timeoutMs ? new AbortController() : undefined
   const t = controller ? setTimeout(() => controller.abort(), timeoutMs) : undefined
   try {
@@ -90,6 +126,7 @@ async function apiGet({ baseUrl, endpoint, timeoutMs, fetchImpl = fetch }) {
         'iLink-App-Id': ILINK_APP_ID,
         'iLink-App-ClientVersion': String(ILINK_APP_CLIENT_VERSION),
       },
+      redirect: 'error',
       ...(controller ? { signal: controller.signal } : {}),
     })
     const raw = await res.text()

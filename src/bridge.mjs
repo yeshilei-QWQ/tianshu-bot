@@ -4,13 +4,17 @@
 // 防止 runTurn 的终态判定、静默判定与进度节流等不变量发生漂移。
 // 本模块只管接线与生命周期，不碰 process.exit、不直接解析 CLI 参数。
 
-import { readFileSync, existsSync, writeFileSync, unlinkSync, mkdirSync } from 'node:fs'
+import { readFileSync, existsSync, writeFileSync, unlinkSync, mkdirSync, realpathSync } from 'node:fs'
 import { join, dirname, isAbsolute, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { TianshuClient } from './core/tianshu-client.mjs'
 import { ChatSessionStore } from './core/sessions.mjs'
 import { chunkText } from './core/chunk.mjs'
-import { resolveWorkspaceConfig } from './core/workspaces.mjs'
+import { resolveWorkspaceConfig, isInside } from './core/workspaces.mjs'
+
+function safeRealpath(p) {
+  try { return realpathSync(p) } catch { return p }
+}
 import { createCommandHandler, isCommand } from './commands.mjs'
 import { makeRegistry } from './core/channels.mjs'
 import { CliChannel } from './channels/cli.mjs'
@@ -497,10 +501,12 @@ export async function startBridge({
     const approvalMode = resolveApprovalMode(policy)
     const audit = isWorker ? null : createAuditLogger(join(stateDir, 'audit.jsonl'))
 
+    const wsConfig = resolveWorkspaceConfig(config.workspaces)
+
     const handleCommand = createCommandHandler({
       client,
       store,
-      wsConfig: resolveWorkspaceConfig(config.workspaces),
+      wsConfig,
       defaultCwd: config.serve.cwd,
       serverCfg: { model: config.serve.model, approvalMode },
     })
@@ -559,6 +565,14 @@ export async function startBridge({
               // 不再默认 homedir：那等于把用户主目录交给微信消息驱动（ISSUES P0-2）。
               await ch.sendText(chatId, '[桥] 未配置工作区：请在 config 的 serve.cwd 指定一个目录（不要填用户主目录），或用 /ws <路径> 指定后重发。')
               return null
+            }
+            if (wsConfig.allowedRoots.length > 0) {
+              const realCwd = safeRealpath(cwd)
+              const allowed = wsConfig.allowedRoots.some((root) => isInside(realCwd, safeRealpath(root)))
+              if (!allowed) {
+                await ch.sendText(chatId, `[桥] 拒绝建会话：工作区 ${cwd} 不在允许的工作区根（allowedRoots）内`)
+                return null
+              }
             }
             const newId = await client.createSession({
               cwd,

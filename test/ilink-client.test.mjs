@@ -6,7 +6,7 @@ import { createCipheriv } from 'node:crypto'
 import {
   fetchQRCode, pollQRStatus, getUpdates, sendMessage,
   normalizeInboundMessages, ILinkError, DEFAULT_BASE_URL,
-  MAX_IMAGE_BYTES, detectImageMime, downloadMediaImage,
+  MAX_IMAGE_BYTES, detectImageMime, downloadMediaImage, validateIlinkBaseUrl,
 } from '../src/core/ilink-client.mjs'
 
 const BASE = 'https://ilinkai.weixin.qq.com'
@@ -14,7 +14,7 @@ const BASE = 'https://ilinkai.weixin.qq.com'
 function makeFetchImpl({ status = 200, body }) {
   const calls = []
   const impl = async (url, opts) => {
-    calls.push({ url, method: opts?.method, headers: opts?.headers, body: opts?.body })
+    calls.push({ url, method: opts?.method, headers: opts?.headers, body: opts?.body, redirect: opts?.redirect })
     return { ok: status >= 200 && status < 300, status, text: async () => JSON.stringify(body) }
   }
   impl.calls = calls
@@ -165,4 +165,28 @@ test('downloadMediaImage 超过 maxBytes 或非图片格式时拒绝', async () 
     ),
     /不支持的图片格式/,
   )
+})
+
+test('validateIlinkBaseUrl 允许微信官方 HTTPS 域名并拒绝 HTTP / 伪造后缀 / IP', () => {
+  assert.equal(validateIlinkBaseUrl('https://ilinkai.weixin.qq.com/'), 'https://ilinkai.weixin.qq.com')
+  assert.equal(validateIlinkBaseUrl('https://sz.ilinkai.weixin.qq.com'), 'https://sz.ilinkai.weixin.qq.com')
+
+  for (const bad of [
+    'http://ilinkai.weixin.qq.com',
+    'https://127.0.0.1',
+    'https://ilinkai.weixin.qq.com.evil.com',
+    'not-a-url',
+  ]) {
+    assert.throws(() => validateIlinkBaseUrl(bad), /HTTPS|非法/)
+  }
+})
+
+test('apiPost 与 apiGet 均携带 redirect: "error" 防 302 跳转泄密', async () => {
+  const postFetch = makeFetchImpl({ body: { ret: 0, qrcode: 'q1', qrcode_img_content: 'https://q/1' } })
+  await fetchQRCode({ baseUrl: BASE, fetchImpl: postFetch })
+  assert.equal(postFetch.calls[0].redirect, 'error')
+
+  const getFetch = makeFetchImpl({ body: { status: 'wait' } })
+  await pollQRStatus({ baseUrl: BASE, qrcode: 'q1', fetchImpl: getFetch })
+  assert.equal(getFetch.calls[0].redirect, 'error')
 })

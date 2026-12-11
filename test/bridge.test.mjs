@@ -1,7 +1,7 @@
 // test/bridge.test.mjs — bridge.mjs 单测（配置/目标解析/单例锁/一轮编排）
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, readFileSync, writeFileSync, existsSync, rmSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, existsSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
@@ -751,6 +751,52 @@ test('startBridge：pendingResumeSince 设上限淘汰最旧会话，且 /new �
     await handler('u2', '/new')
     assert.equal(h.pendingResumeSince.has('s-cap-2'), false, '/new 后应清理旧会话的 pendingResumeSince')
     assert.equal(h.pendingResumeSince.size, 1)
+    h.stop()
+  } finally { rmSync(dir, { recursive: true, force: true }) }
+})
+
+test('startBridge：配置了 workspaces.allowedRoots 但 serve.cwd 越界时拒绝建会话（fail-closed）', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'sb-cwd-guard-'))
+  const allowedDir = join(dir, 'allowed')
+  const outsideDir = join(dir, 'outside')
+  mkdirSync(allowedDir, { recursive: true })
+  mkdirSync(outsideDir, { recursive: true })
+  const lockPath = join(dir, 'bridge.lock')
+  const sent = []
+  let handler = null
+  const fakeChannel = {
+    id: 'fake',
+    setHandler(fn) { handler = fn },
+    async start() {},
+    async stop() {},
+    async sendText(_chatId, t) { sent.push(t) },
+    async askQuestion() { return 'reject' },
+  }
+  let createCalled = 0
+  const fakeClient = {
+    async createSession() { createCalled += 1; return 'should-not-create' },
+    async events() { return [] },
+    async prompt() {},
+  }
+  const cfg = {
+    stateDir: dir,
+    serve: { baseUrl: 'http://127.0.0.1:1', token: 't', cwd: outsideDir, model: 'm' },
+    workspaces: { allowedRoots: [allowedDir] },
+    channels: {},
+    progress: { enabled: false },
+  }
+  try {
+    const h = await startBridge({
+      config: cfg,
+      singleInstance: true,
+      lockPath,
+      client: fakeClient,
+      registry: { all: () => [fakeChannel] },
+    })
+    assert.equal(h.ok, true)
+    await handler('u-out', '你好')
+    assert.equal(createCalled, 0, '越界 cwd 不得调用 createSession')
+    assert.ok(sent.some((t) => t.includes('拒绝建会话') && t.includes('allowedRoots')))
     h.stop()
   } finally { rmSync(dir, { recursive: true, force: true }) }
 })

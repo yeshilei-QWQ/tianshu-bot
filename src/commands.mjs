@@ -4,7 +4,12 @@
 //   - /list 与 /use 仅暴露并允许接入归属于本 chatId 的会话，禁止越权接管桌面端/其他项目会话；
 //   - /ws 受 workspaces.allowedRoots 约束（缺省 fail-closed）。
 
+import { realpathSync } from 'node:fs'
 import { resolveWorkspace, describeWorkspaces, isInside } from './core/workspaces.mjs'
+
+function safeRealpath(p) {
+  try { return realpathSync(p) } catch { return p }
+}
 
 export const COMMANDS = ['/help', '/ws', '/new', '/list', '/use', '/rename', '/del', '/status']
 
@@ -151,7 +156,8 @@ export function createCommandHandler({ client, store, wsConfig, defaultCwd, list
           return true
         }
         if (target.cwd && Array.isArray(wsConfig?.allowedRoots) && wsConfig.allowedRoots.length > 0) {
-          const allowed = wsConfig.allowedRoots.some((root) => isInside(target.cwd, root))
+          const realTargetCwd = safeRealpath(target.cwd)
+          const allowed = wsConfig.allowedRoots.some((root) => isInside(realTargetCwd, safeRealpath(root)))
           if (!allowed) {
             await send(chatId, `✗ 拒绝接入：会话工作区 ${target.cwd} 不在允许的工作区根内`)
             return true

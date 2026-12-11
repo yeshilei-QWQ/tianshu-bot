@@ -2,6 +2,8 @@
 // 全部依赖注入，不触网、不落盘。
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { mkdtempSync, mkdirSync, symlinkSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
@@ -221,4 +223,38 @@ test('resolveSessionRef 空输入给用法', () => {
   const r = resolveSessionRef('', [])
   assert.equal(r.ok, false)
   assert.match(r.error, /用法/)
+})
+
+test('/use 拒绝越界 allowedRoots 或经符号链接/junction 跳出 allowedRoots 的历史会话', async () => {
+  const base = mkdtempSync(join(tmpdir(), 'cmd-use-sec-'))
+  try {
+    const allowedDir = join(base, 'allowed')
+    const outsideDir = join(base, 'outside')
+    mkdirSync(allowedDir, { recursive: true })
+    mkdirSync(outsideDir, { recursive: true })
+    const linkInside = join(allowedDir, 'escape-link')
+    symlinkSync(outsideDir, linkInside, process.platform === 'win32' ? 'junction' : 'dir')
+
+    const sessions = [
+      { id: 's-outside-01', title: 'O', updatedAt: 200, cwd: outsideDir },
+      { id: 's-symlink-02', title: 'S', updatedAt: 100, cwd: linkInside },
+    ]
+    const { handler, store, client } = mk({
+      sessions,
+      listCache: new Map(),
+      wsConfig: { aliases: new Map(), allowedRoots: [allowedDir] },
+      storeInit: { u1: { owned: ['s-outside-01', 's-symlink-02'] } },
+    })
+
+    const r1 = await run(handler, 'u1', '/use 1')
+    assert.match(r1.out, /拒绝接入/)
+    assert.equal(store.get('u1'), undefined)
+
+    const r2 = await run(handler, 'u1', '/use 2')
+    assert.match(r2.out, /拒绝接入/)
+    assert.equal(store.get('u1'), undefined)
+    assert.equal(client.calls.some((c) => c[0] === 'resumeSession'), false)
+  } finally {
+    rmSync(base, { recursive: true, force: true })
+  }
 })
