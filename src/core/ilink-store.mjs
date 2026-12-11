@@ -22,29 +22,14 @@ function loadJson(file, def) {
 }
 
 /**
- * 尽力把凭据/游标文件收窄到「只有当前用户可读写」，并返回收紧结果（P2-16）。
+ * 尽力把状态/游标文件收窄到「只有当前用户可读写」，并返回收紧结果（P2-16）。
  *
  * POSIX 上通过 `chmodSync(0o600)` 收紧；Windows 上 Node 的 `{ mode: 0o600 }` 为 no-op，
- * 且插件安全门禁禁止内置拉起外部子进程（G01），默认返回降级提示依赖父目录 ACL，
- * 仅在调用方显式注入 `execFile` 时执行外部收紧命令。
+ * 且插件安全门禁禁止拉起外部子进程，返回降级提示由父目录 ACL 保护。
  */
-export function tightenAcl(file, { execFile } = {}) {
+export function tightenAcl(file) {
   if (process.platform === 'win32') {
-    if (typeof execFile !== 'function') {
-      return { ok: false, reason: 'Windows 插件模式不调用外部子进程，请确保 stateDir 父目录仅对当前用户可读' }
-    }
-    const user = process.env.USERNAME
-    if (!user) return { ok: false, reason: '缺少 USERNAME 环境变量' }
-    try {
-      execFile('icacls', [file, '/inheritance:r', '/grant:r', `${user}:F`], {
-        stdio: 'ignore',
-        windowsHide: true,
-        timeout: 5000,
-      })
-      return { ok: true }
-    } catch (err) {
-      return { ok: false, reason: err?.message ?? String(err) }
-    }
+    return { ok: false, reason: 'Windows 插件模式不调用外部子进程，请确保 stateDir 父目录仅对当前用户可读' }
   }
   try {
     fs.chmodSync(file, 0o600)
@@ -57,7 +42,7 @@ export function tightenAcl(file, { execFile } = {}) {
 function saveJson(file, data, { restrict = false, onAclWarning } = {}) {
   fs.mkdirSync(path.dirname(file), { recursive: true })
   // 原子写：先写临时文件再 rename，避免中途崩溃留下半截文件。
-  // POSIX 上 mode 0o600 生效；Windows 上靠 tightenAcl 用 icacls 收窄（P0-4 / P2-10）。
+  // POSIX 上 mode 0o600 生效；Windows 上由父目录 ACL 保护（P0-4 / P2-10）。
   const tmp = `${file}.${process.pid}.${Date.now()}.tmp`
   fs.writeFileSync(tmp, JSON.stringify(data, null, 2), { mode: 0o600 })
   fs.renameSync(tmp, file)
@@ -120,7 +105,7 @@ export function createStore(stateDir, { onAclWarning } = {}) {
     },
     saveBuf: (buf) => {
       const normalized = typeof buf === 'string' ? buf : String(buf ?? '')
-      // 游标未变且文件已存在时跳过重复写盘与 icacls 调用；变化或首次落盘时收紧 ACL（P2-10）。
+      // 游标未变且文件已存在时跳过重复写盘；变化或首次落盘时收紧权限（P2-10）。
       if (lastSavedBuf === normalized && fs.existsSync(bufFile)) return { ok: true, skipped: true }
       const res = saveJson(bufFile, { buf: normalized, savedAt: Date.now() }, { restrict: true, onAclWarning: handleAclWarning })
       lastSavedBuf = normalized

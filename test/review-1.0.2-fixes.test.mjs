@@ -301,11 +301,9 @@ test('P2-6 + P2-16: sendChunkedText 共享调速器节流首片；tightenAcl 失
   assert.deepEqual(waits, [2000])
 
   if (process.platform === 'win32') {
-    const res = tightenAcl('C:/dummy', {
-      execFile: () => { throw new Error('access denied') },
-    })
+    const res = tightenAcl('C:/dummy')
     assert.equal(res.ok, false)
-    assert.match(res.reason, /access denied/)
+    assert.match(res.reason, /父目录 ACL|仅对当前用户可读/)
   }
 })
 
