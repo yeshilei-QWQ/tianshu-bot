@@ -452,6 +452,7 @@ export async function startBridge({
   serveOverride,
   client: injectedClient,
   registry: injectedRegistry,
+  ilinkCreds: injectedIlinkCreds,
   onLog = () => {},
   singleInstance = true,
   isWorker = false,
@@ -495,7 +496,7 @@ export async function startBridge({
     // （而非 ~/.dsh 或 undefined）——桥的所有状态本该在一处，且配置里漏写
     // channels.ilink.stateDir 时不该改变行为，更不该崩。
     const ilinkStateDirCfg = config.channels?.ilink?.stateDir
-    const ilinkCreds = createIlinkStore(ilinkStateDirCfg ? absFromRoot(ilinkStateDirCfg) : stateDir)
+    const ilinkCreds = injectedIlinkCreds ?? createIlinkStore(ilinkStateDirCfg ? absFromRoot(ilinkStateDirCfg) : stateDir)
     const registry = injectedRegistry ?? buildRegistry(config, { ilinkCreds, fetchImpl })
 
     // 默认 ask 而不是 skip：skip 等于 dangerously-skip-permissions，

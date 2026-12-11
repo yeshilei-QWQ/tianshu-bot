@@ -218,6 +218,7 @@ async function bootstrap(token) {
         lockPath,
         argv: process.argv,
         isWorker: state.isWorker,
+        ilinkCreds: creds,
         fetchImpl: state.fetchImpl,
       })
     } catch (err) {
