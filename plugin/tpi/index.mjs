@@ -332,6 +332,7 @@ export function createTools() {
       description:
         '查看微信桥状态：运行模式（完整桥/工具模式）、是否已扫码绑定、缓冲中的消息数、最近收发时间。排查「微信没反应」时先调它。',
       inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+      readOnly: true,
       requiresApproval: false,
       concurrencySafe: true,
       async execute() {
