@@ -654,3 +654,103 @@ test('startBridge：入站 extra.images 透传给 client.prompt，且审计仅�
     h.stop()
   } finally { rmSync(dir, { recursive: true, force: true }) }
 })
+
+test('createTurnRunner：超时接力在 serve 折叠重编号后不重发已投递内容（1.0.5）', async () => {
+  const clock = fakeClock()
+  const userEv = { seq: 1, type: 'user', data: { text: '长任务' } }
+  // 第一轮：仅收到 seq=5 「第一段」后触发静默超时，已投递「第一段」
+  const round1Client = scriptedClient([
+    [userEv, { seq: 5, type: 'text_delta', data: { text: '第一段' } }],
+    [userEv, { seq: 5, type: 'text_delta', data: { text: '第一段' } }],
+  ])
+  const run1 = createTurnRunner({
+    client: round1Client,
+    progressCfg: { enabled: false },
+    pollMs: 1000,
+    initialPollMs: 1000,
+    now: clock.now,
+    sleep: clock.sleep,
+  })
+  const c1 = collector()
+  const r1 = await run1('s-fold', 'chat1', c1.send, [userEv], { terminalTimeoutMs: 1500 })
+  assert.equal(r1.terminal, 'timeout')
+  assert.deepEqual(c1.sent, ['第一段'])
+  assert.equal(r1.resumeDeliveredText, '第一段')
+
+  // 第二轮接力：serve 把 seq=5 原地折叠成新 seq=6「第一段」，再追加 seq=7「剩余输出」
+  const round2Client = scriptedClient([
+    [
+      userEv,
+      { seq: 6, type: 'text_delta', data: { text: '第一段' } },
+      { seq: 7, type: 'text_delta', data: { text: '剩余输出' } },
+      { seq: 8, type: 'turn_complete', data: { isFinal: true } },
+    ],
+  ])
+  const run2 = createTurnRunner({
+    client: round2Client,
+    progressCfg: { enabled: false },
+    now: clock.now,
+    sleep: clock.sleep,
+  })
+  const c2 = collector()
+  const r2 = await run2('s-fold', 'chat1', c2.send, r1.resumeSince, {
+    deliveredPrefix: r1.resumeDeliveredText,
+  })
+  assert.equal(r2.terminal, 'turn_complete')
+  assert.deepEqual(c2.sent, ['剩余输出'], '已投递的「第一段」即使被重新编号也绝不重发')
+})
+
+test('startBridge：pendingResumeSince 设上限淘汰最旧会话，且 /new 时清理旧条目（1.0.5）', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'sb-resume-cap-'))
+  const lockPath = join(dir, 'bridge.lock')
+  let handler = null
+  const fakeChannel = {
+    id: 'ilink',
+    setHandler(fn) { handler = fn },
+    async start() {},
+    async stop() {},
+    async sendText() {},
+    async askQuestion() { return 'reject' },
+  }
+  let seqId = 0
+  const fakeClient = {
+    async createSession() { return `s-cap-${++seqId}` },
+    async events() { return [{ seq: 1, type: 'text_delta', data: { text: '半截' } }] },
+    async prompt() {},
+    async abort() {},
+  }
+  const clock = fakeClock()
+  const cfg = {
+    stateDir: dir,
+    serve: { baseUrl: 'http://127.0.0.1:1', token: 't', cwd: dir, model: 'm' },
+    channels: {},
+    progress: { enabled: false },
+    turn: { pollMs: 100, initialPollMs: 100, terminalTimeoutMs: 150, maxPendingResume: 2 },
+  }
+  try {
+    const h = await startBridge({
+      config: cfg,
+      singleInstance: true,
+      lockPath,
+      client: fakeClient,
+      registry: { all: () => [fakeChannel] },
+      now: clock.now,
+      sleep: clock.sleep,
+    })
+    assert.equal(h.ok, true)
+
+    await handler('u1', '第一人超时')
+    await handler('u2', '第二人超时')
+    await handler('u3', '第三人超时')
+    assert.equal(h.pendingResumeSince.size, 2, '最多保留 maxPendingResume=2 个会话')
+    assert.equal(h.pendingResumeSince.has('s-cap-1'), false, '最旧的 s-cap-1 应被淘汰')
+    assert.equal(h.pendingResumeSince.has('s-cap-2'), true)
+    assert.equal(h.pendingResumeSince.has('s-cap-3'), true)
+
+    // u2 执行 /new 切换/解绑会话，应立刻清理 s-cap-2 的待接力快照
+    await handler('u2', '/new')
+    assert.equal(h.pendingResumeSince.has('s-cap-2'), false, '/new 后应清理旧会话的 pendingResumeSince')
+    assert.equal(h.pendingResumeSince.size, 1)
+    h.stop()
+  } finally { rmSync(dir, { recursive: true, force: true }) }
+})

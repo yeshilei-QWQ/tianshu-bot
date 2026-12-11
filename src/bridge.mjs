@@ -268,7 +268,7 @@ export function createTurnRunner({
     chatId,
     sendText,
     since,
-    { ask, terminalTimeoutMs = defaultTerminalTimeoutMs } = {},
+    { ask, terminalTimeoutMs = defaultTerminalTimeoutMs, deliveredPrefix = '' } = {},
   ) {
     const beforeKeys = new Set(since ? since.map(eventKey) : [])
     let maxBeforeSeq = -Infinity
@@ -282,6 +282,7 @@ export function createTurnRunner({
     let lastEmittedAt = now()
     let currentPollMs = Math.min(initialPollMs, pollMs)
     let buffer = '' // 累积本轮的 text_delta，避免逐片发消息触发 IM 限流
+    let flushedText = '' // 本轮实际已投递文本，供超时接力在 serve 原地折叠重编号时裁掉已发前缀
     const pendingTools = new Set() // 已 tool_use、尚未 tool_result 的工具调用
     // 进度跟踪器按轮新建：计时从这一轮开始，不跨轮累积。
     const tracker = progressEnabled
@@ -293,9 +294,15 @@ export function createTurnRunner({
       : null
 
     async function flush(terminal) {
-      const full = buffer
+      let full = buffer
       buffer = ''
+      // 超时接力场景：serve 可能把上一轮已发出的 text_delta 折叠成新 seq，
+      // 导致其绕过 beforeKeys/maxBeforeSeq 检查；裁掉已投递前缀确保不重复发送。
+      if (deliveredPrefix && full.startsWith(deliveredPrefix)) {
+        full = full.slice(deliveredPrefix.length)
+      }
       if (!full.trim()) return
+      flushedText += full
       const pieces = chunkText(full, chunkChars)
       for (const piece of pieces) {
         await sendText(chatId, piece)
@@ -392,12 +399,22 @@ export function createTurnRunner({
         pendingToolCount: pendingTools.size,
       })) {
         await flush('silent-timeout')
-        return { terminal: 'silent-timeout', lastEmittedAt, resumeSince: lastEventsSnapshot }
+        return {
+          terminal: 'silent-timeout',
+          lastEmittedAt,
+          resumeSince: lastEventsSnapshot,
+          resumeDeliveredText: deliveredPrefix + flushedText,
+        }
       }
       await nap(currentPollMs)
     }
     await flush('timeout')
-    return { terminal: 'timeout', lastEmittedAt, resumeSince: lastEventsSnapshot }
+    return {
+      terminal: 'timeout',
+      lastEmittedAt,
+      resumeSince: lastEventsSnapshot,
+      resumeDeliveredText: deliveredPrefix + flushedText,
+    }
   }
 }
 
@@ -504,8 +521,20 @@ export async function startBridge({
     })
 
     const turnCfg = config.turn ?? {}
-    // 超时后保留已消费快照，供同一会话下一轮接力投递剩余输出，不丢弃超时后的最终回复。
+    // 超时后保留已消费快照与已投递文本，供同一会话下一轮接力投递剩余输出；
+    // 设上限淘汰最旧会话并在切/删会话时清理，避免长期运行内存累积。
+    const maxPendingResume = Number.isInteger(turnCfg.maxPendingResume) && turnCfg.maxPendingResume > 0
+      ? turnCfg.maxPendingResume
+      : 8
     const pendingResumeSince = new Map()
+    const rememberResume = (sid, entry) => {
+      pendingResumeSince.delete(sid)
+      pendingResumeSince.set(sid, entry)
+      while (pendingResumeSince.size > maxPendingResume) {
+        const oldest = pendingResumeSince.keys().next().value
+        pendingResumeSince.delete(oldest)
+      }
+    }
     for (const ch of registry.all()) {
       const runTurn = createTurnRunner({
         client,
@@ -532,7 +561,11 @@ export async function startBridge({
           })
           // 斜杠命令交给命令层（工作区切换 / 会话管理），不再散发消息
           if (isCommand(text)) {
+            const prevSid = store.get(chatId)
             await handleCommand({ chatId, text, send: (c, t) => ch.sendText(c, t) })
+            if (prevSid && store.get(chatId) !== prevSid) {
+              pendingResumeSince.delete(prevSid)
+            }
             return
           }
           async function createAndBindSession() {
@@ -564,16 +597,19 @@ export async function startBridge({
           // `since` 游标，否则每轮都会把历史所有 text_delta 当成新回复重发一遍
           // （表现为回复超长、被切多条、触发 iLink 限流，且用户收到重复的历史内容）。
           let before
+          let deliveredPrefix = ''
           const promptOpts = images ? { images } : undefined
           try {
             const carried = pendingResumeSince.get(sessionId)
             pendingResumeSince.delete(sessionId)
-            before = carried ?? await client.events(sessionId)
+            before = carried ? carried.since : await client.events(sessionId)
+            deliveredPrefix = carried?.deliveredText ?? ''
             await client.prompt(sessionId, text, promptOpts)
           } catch (err) {
             if (!hadExistingSession || !isSessionNotFoundError(err)) throw err
             // 失效会话自动重建（最多重试一次，避免死循环）
             pendingResumeSince.delete(sessionId)
+            deliveredPrefix = ''
             store.clearSession(chatId)
             const created = await createAndBindSession()
             if (!created) return
@@ -582,11 +618,15 @@ export async function startBridge({
             before = await client.events(sessionId)
             await client.prompt(sessionId, text, promptOpts)
           }
-          const { terminal, resumeSince } = await runTurn(sessionId, chatId, (c, t) => ch.sendText(c, t), before, {
-            ask: (c, q) => ch.askQuestion(c, q),
-          })
+          const { terminal, resumeSince, resumeDeliveredText } = await runTurn(
+            sessionId,
+            chatId,
+            (c, t) => ch.sendText(c, t),
+            before,
+            { ask: (c, q) => ch.askQuestion(c, q), deliveredPrefix },
+          )
           if ((terminal === 'timeout' || terminal === 'silent-timeout') && Array.isArray(resumeSince)) {
-            pendingResumeSince.set(sessionId, resumeSince)
+            rememberResume(sessionId, { since: resumeSince, deliveredText: resumeDeliveredText ?? '' })
           }
           // 仅在有异常终态时补一句提示；turn_complete 不发（此前无条件 sendText('')，
           // 空消息被 iLink 判为 invalid arguments 并触发无谓重试）。
@@ -627,6 +667,7 @@ export async function startBridge({
       registry,
       channels: registry.all(),
       ilinkCreds, // 暴露以便断言/诊断凭据目录落在哪
+      pendingResumeSince, // 暴露以便单测验证超时接力表上限与清理
       serveTarget: target,
       lockPath,
       stop: cleanup,
