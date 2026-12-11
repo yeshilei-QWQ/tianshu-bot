@@ -3,7 +3,7 @@
     "baseUrl": "http://127.0.0.1:3100",
     "token": "",
     "model": "deepseek-v4-flash",
-    "cwd": "REPLACE_WITH_PROJECT_DIR",
+    "cwd": "",
     "approvalMode": "manual"
   },
   "approvals": { "policy": "ask" },
@@ -17,7 +17,7 @@
   },
   "workspaces": {
     "list": [],
-    "allowedRoots": ["REPLACE_WITH_ALLOWED_WORKSPACE_ROOT"]
+    "allowedRoots": []
   },
   "channels": {
     "cli": { "enabled": true },

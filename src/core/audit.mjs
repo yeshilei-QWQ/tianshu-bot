@@ -8,6 +8,28 @@ import { maskId } from './mask.mjs'
 export const DEFAULT_AUDIT_MAX_BYTES = 5 * 1024 * 1024 // 5 MiB
 export const DEFAULT_AUDIT_MAX_FILES = 3
 
+const REDACT_FIELD_NAMES = [
+  'api[_-]?key',
+  'access[_-]?token',
+  'bot[_-]?token',
+  'refresh[_-]?token',
+  'auth[_-]?token',
+  'secret[_-]?key',
+  'password',
+  'passwd',
+  'pwd',
+  'secret',
+  'token',
+  '密码',
+  '口令',
+  '密钥',
+  '令牌',
+]
+const REDACT_KV_RE = new RegExp(
+  `((?:${REDACT_FIELD_NAMES.join('|')})\\s*[:=：是为]\\s*['"]?)([^\\s'",;，。！？\\r\\n]{4,})(['"]?)`,
+  'gi',
+)
+
 /**
  * 脱敏常见敏感内容（密钥、token、密码等），再做长度截断（P1-4 / P2-17）。
  * 入站与出站预览统一走此函数，避免明文敏感值长期落盘。
@@ -22,11 +44,8 @@ export function redactSecrets(text) {
   s = s.replace(/\bAKIA[0-9A-Z]{16}\b/g, '[REDACTED]')
   // 3. JWT 三段式
   s = s.replace(/\beyJ[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}\b/g, '[REDACTED]')
-  // 4. 键值形态（英文与中文：password/passwd/pwd/secret/token/api_key/apikey/key/密码/口令/密钥/令牌）
-  s = s.replace(
-    /((?:api[_-]?key|access[_-]?token|bot[_-]?token|refresh[_-]?token|auth[_-]?token|secret[_-]?key|password|passwd|pwd|secret|token|密码|口令|密钥|令牌)\s*[:=：是为]\s*['"]?)([^\s'",;，。！？\r\n]{4,})(['"]?)/gi,
-    '$1[REDACTED]$3',
-  )
+  // 4. 键值形态（中英文敏感字段名）
+  s = s.replace(REDACT_KV_RE, '$1[REDACTED]$3')
   return s
 }
 
