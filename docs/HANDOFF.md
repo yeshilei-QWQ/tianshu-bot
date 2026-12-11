@@ -1011,3 +1011,14 @@ node -e "const l=require('fs').readFileSync('.state/chat-sessions.jsonl','utf8')
 2. **一轮超时后剩余输出丢失**：`src/bridge.mjs` 默认 `TURN_TIMEOUT_MS` 从 5 分钟提高至 **15 分钟**（`config.example.json` 同步为 `900000`），且 `runTurn` 在 `timeout`/`silent-timeout` 时返回 `resumeSince` 快照，由 `startBridge` 的 `pendingResumeSince` 保存并在同一会话下一轮接力投递剩余输出。
 
 - **验证**：`node --test` **284/284** 通过；`dist\tianshu-wechat-bridge-1.0.4.zip`（71,120B，SHA-256 `9e3536d099697e1641cb5c91a5d06156c0bc4bca8c96c11ebb7ce5f34ed19f3f`）四项发布校验全绿。
+
+### 十七、2026-12-11 续 —— 1.0.4 问题清单 3 条修复与 1.0.5 发行包 + 上游 TPI 3.0 影响核实
+
+针对 `问题清单-1.0.4.md` 的 3 条逐一修复并升版 **`1.0.5`**（commit `15f8e4c`）：
+
+1. **审批否定词误伤**：`src/channels/ilink.mjs` 的 `_parseApproval` 中，单字 `别` 改为带前界约束 `(?:^|[，。！、,.!\s])别`、`不要` 改为 `不要(?!紧)`，放行「特别 / 区别 / 个别 / 分别 / 类别 / 不要紧」等高频批准句，同时保持疑问句与独立「别 / 不要」混合句全判 `reject`。
+2. **超时接力折叠重发**：`src/bridge.mjs` 的 `runTurn` 在超时 `flush` 时同时返回 `resumeDeliveredText`；下一轮接力投递前若 `buffer` 以已投递前缀开头则自动裁掉前缀，彻底避免 serve 流式折叠重编号 `seq` 导致的已发内容重复。
+3. **`pendingResumeSince` 内存增长**：`src/bridge.mjs` 为 `pendingResumeSince` 增加容量上限（`maxPendingResume = 8`，按插入顺序淘汰最旧会话），并在斜杠命令（`/new`、`/use`、`/del`）切换或解绑会话时即时清理旧会话条目。
+4. **上游 `Xiaosi-Tianshu-Plugin`（2026-12-09）更新核实**：新增 TPI 3.0（`manifest-v3.schema.json`、`tpi-v3.d.mts`、`tpi-view.mjs`），`manifest.schema.json`（TPI 1.0）与 `contents.schema.json` 未变更，`release.schema.json` 仅将 `compatibility.tpi` 枚举扩展至 `["1.0","2.0","3.0"]`，**对当前 TPI 1.0 插件零破坏、完全兼容**。
+
+- **验证**：`node --test` **286/286** 通过；`dist\tianshu-wechat-bridge-1.0.5.zip`（27 文件，71,712B，`source_commit=15f8e4c`，`release_id=rel_tianshu_wechat_bridge_105`，SHA-256 `4c8d2ea30a5095ac57d80b8e98d0d7dd6e1218a08f273d356bda23d507908f74`）四项发布校验全绿。
