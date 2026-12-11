@@ -29,7 +29,8 @@ import {
   CHUNK_CHARS,
 } from '../../src/bridge.mjs'
 import { createStore as createIlinkStore } from '../../src/core/ilink-store.mjs'
-import { createHostFetchAdapter, createSecretCredsStore } from '../../src/core/tpi3-adapters.mjs'
+import { createHostFetchAdapter } from '../../src/core/tpi3-net.mjs'
+import { createSecretCredsStore } from '../../src/core/tpi3-secrets.mjs'
 import * as ilink from '../../src/core/ilink-client.mjs'
 import { maskId, createInboxBuffer, startInboxPoller, sendChunkedText } from '../../src/plugin-runtime.mjs'
 
@@ -190,6 +191,7 @@ async function bootstrap(token) {
     const creds = state.host?.secrets
       ? deps.createSecretCredsStore({
           secrets: state.host.secrets,
+          storage: state.host.storage,
           dataDir: resolveIlinkStateDir(config, stateDir),
         })
       : deps.createIlinkStore(resolveIlinkStateDir(config, stateDir), {
@@ -467,7 +469,10 @@ export function createTools() {
 
 async function ensureCredsReady() {
   if (!state.creds && state.host?.secrets) {
-    const creds = deps.createSecretCredsStore({ secrets: state.host.secrets })
+    const creds = deps.createSecretCredsStore({
+      secrets: state.host.secrets,
+      storage: state.host.storage,
+    })
     await creds.init()
     state.creds = creds
   }

@@ -120,3 +120,37 @@ test('createSecretCredsStore 无 dataDir 时游标走纯内存兜底', async () 
   store.clearBuf()
   assert.equal(store.loadBuf(), '')
 })
+
+test('createSecretCredsStore 优先使用 host.storage 持久化游标且不写盘', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tianshu-tpi3-storage-'))
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+
+  const secretMap = new Map()
+  const storageMap = new Map()
+  const secrets = {
+    async get(k) { return secretMap.get(k) ?? null },
+    async set(k, v) { secretMap.set(k, v) },
+    async delete(k) { secretMap.delete(k) },
+  }
+  const storage = {
+    async get(k) { return storageMap.get(k) ?? null },
+    async set(k, v) { storageMap.set(k, v) },
+    async delete(k) { storageMap.delete(k) },
+  }
+
+  const store1 = createSecretCredsStore({ secrets, storage, dataDir: dir })
+  await store1.init()
+  store1.saveBuf('cursor-v1')
+  await store1.flush()
+  assert.equal(storageMap.get('ilink_updates_buf'), 'cursor-v1')
+  assert.equal(fs.existsSync(path.join(dir, 'updates-buf.json')), false)
+
+  const store2 = createSecretCredsStore({ secrets, storage, dataDir: dir })
+  await store2.init()
+  assert.equal(store2.loadBuf(), 'cursor-v1')
+
+  store2.clearBuf()
+  await store2.flush()
+  assert.equal(store2.loadBuf(), '')
+  assert.equal(storageMap.has('ilink_updates_buf'), false)
+})
