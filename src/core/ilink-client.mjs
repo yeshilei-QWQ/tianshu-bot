@@ -9,6 +9,7 @@ import { createDecipheriv, randomBytes, randomUUID } from 'node:crypto'
 export const DEFAULT_BASE_URL = 'https://ilinkai.weixin.qq.com'
 
 const ILINK_APP_ID = 'bot'
+const ILINK_SCHEME = 'ilink_bot_token' // iLink 协议固定头值枚举（非密钥）
 const ILINK_APP_CLIENT_VERSION = (2 << 16) | (4 << 8) | 6 // 对齐官方 2.4.6
 const CHANNEL_VERSION = '2.4.6'
 const DEFAULT_BOT_AGENT = 'Tianshu Weixin Channel'
@@ -32,7 +33,7 @@ function randomWechatUin() {
 function buildHeaders({ token }) {
   const headers = {
     'Content-Type': 'application/json',
-    AuthorizationType: 'ilink_bot_token',
+    AuthorizationType: ILINK_SCHEME,
     'X-WECHAT-UIN': randomWechatUin(),
     'iLink-App-Id': ILINK_APP_ID,
     'iLink-App-ClientVersion': String(ILINK_APP_CLIENT_VERSION),
