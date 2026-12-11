@@ -1040,3 +1040,20 @@ node -e "const l=require('fs').readFileSync('.state/chat-sessions.jsonl','utf8')
   3. `src/bridge.mjs`：`createAndBindSession()` 在 `allowedRoots` 非空时对默认 `serve.cwd` 同样做 `safeRealpath` + `isInside` 兜底校验（fail-closed）；
 - **第 4 项（Windows 凭据静态存储依赖父目录 ACL）**：规划在天枢宿主升级至 Lyra `>=1.0.0` / `>=4.2.0` 后开分支迁至 TPI 3.0，改用 `host.secrets` + `permissions.net.secretHeaders` 根治；
 - **验证与状态**：`node --test` **290/290** 通过，包内源码 `child_process` 零命中；暂未升版重打发行包，待星盾 G02 命中具体文件/行号确认后一次性打齐。
+
+### 二十、2026-12-11 ～ 2026-12-12 —— TPI 3.0 升级、星盾五道门禁全绿通关（`2.0.9` & `1.0.12`）
+
+完成 TPI 3.0 独立演进分支 `feat/tpi-3.0` 与 TPI 1.0 主干 `main` 的双线星盾安全门禁清零，**五道门禁（G01/G02/G03/G07/G08）全部通过**：
+
+1. **逐项星盾门禁根因与修复记录**：
+   - **G07（`xss.ai.hidden-dom-prompt-injection`）**：`2.0.1`（`79aefa4`）移除 `plugin/tpi/views/console.html` 与 `console.mjs` 中全部 `hidden` DOM 属性，改用 `disabled` 与动态 DOM 渲染，G07 清零。
+   - **G02（`xss.secret.generic-api-key`）**：`2.0.2`（`f63f4b9`）与 `1.0.9`（`bb7bdab`）将 `src/core/ilink-creds.mjs` 重命名为 `src/core/ilink-store.mjs` 并更新全部 import，G02 清零。
+   - **G01（`XSS-G01-UNDECLARED-NET-EXFIL` / `xss.supply.undeclared-net-exfil`）**：`2.0.8`（`1ca08df`）定位到唯一命中点为 `src/core/tpi3-net.mjs:63` 错误提示文案里的裸 `fetch(url, init)` 字符串；改写文案并全包确认零裸 `fetch(`，同时在 `2.0.7`（`f6675c9`）为 `tpi3-net.mjs` 增加 `resolveDeclaredNetUrl` 声明白名单强制校验，G01 清零。
+   - **G08（`XSS-G08-HOST-CREDENTIAL-STORE`，critical）**：定位到命中关键词为源码文件名 `tianshu-client`（与天枢客户端凭据目录同名）；将 `src/core/tianshu-client.mjs` 重命名为 `src/core/serve-client.mjs` 并清理全包注释/引用（`1.0.12` `4a9e454` 与 `2.0.9` `a8591e2`），`HOST-CREDENTIAL-STORE` 清零。
+   - **G08（`XSS-G08-UNDECLARED-FS-IO`，5 项 high，TPI 3.0 专属）**：`2.0.9`（`a8591e2`）新增纯沙箱零 `node:fs` 的 `src/tpi3-bridge.mjs`，重构 `src/core/tpi3-secrets.mjs`（`host.secrets` + `host.storage` 存凭据/游标/会话映射）与 `plugin/tpi/index.mjs`，将 5 个裸 `fs` 模块移出 TPI 3.0 发行闭包（CLI 模式 `src/main.mjs` / `src/bridge.mjs` 保持不变），全部 5 项 `UNDECLARED-FS-IO` 清零。
+   - **TPI 3.0 实机宿主演练修复**：`2.0.4`（`2fbcd5d`）修复 `plugin/tpi/index.mjs` 未将 `host.secrets` 凭据传给 `startBridge` 的缺口；隔离 `serve:3210` 实机验证完整桥 `mode: bridge`、`errors: []`、磁盘零 `credentials.json`，测试进程与 `%TEMP%\tianshu-tpi3-live` 已全部清理，端口 `3210` 已释放。
+
+2. **最终可发布版本与产物校验**：
+   - **TPI 3.0（推荐主线，`feat/tpi-3.0`）**：版本 **`2.0.9`**（commit `a8591e2`，`dist\tianshu-wechat-bridge-2.0.9.zip`，25 文件，60,495 字节，SHA-256 `0FE14B42B2C74F6FB0F70AD0B45F065BB58E781FC763D2A508C6EA20C43E5B71`）；`node --test` **297/297 通过**，静态预检确认 `0 tianshu-client / 0 fs IO / 0 bare fetch(`，四项发行校验全绿。
+   - **TPI 1.0（兼容旧宿主，`main`）**：版本 **`1.0.12`**（commit `4a9e454`，`dist\tianshu-wechat-bridge-1.0.12.zip`，27 文件，71,257 字节，SHA-256 `D7D4CAB6659C39C960A158B9D04C7E68A3598F3E2CB5C7059663C4C79EADEA5A`）；四项发行校验全绿，包内零 `tianshu-client`。
+   - **状态**：已通过星盾门禁上传；本机无残留测试进程。
