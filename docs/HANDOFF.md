@@ -1022,3 +1022,11 @@ node -e "const l=require('fs').readFileSync('.state/chat-sessions.jsonl','utf8')
 4. **上游 `Xiaosi-Tianshu-Plugin`（2026-12-09）更新核实**：新增 TPI 3.0（`manifest-v3.schema.json`、`tpi-v3.d.mts`、`tpi-view.mjs`），`manifest.schema.json`（TPI 1.0）与 `contents.schema.json` 未变更，`release.schema.json` 仅将 `compatibility.tpi` 枚举扩展至 `["1.0","2.0","3.0"]`，**对当前 TPI 1.0 插件零破坏、完全兼容**。
 
 - **验证**：`node --test` **286/286** 通过；`dist\tianshu-wechat-bridge-1.0.5.zip`（27 文件，71,712B，`source_commit=15f8e4c`，`release_id=rel_tianshu_wechat_bridge_105`，SHA-256 `4c8d2ea30a5095ac57d80b8e98d0d7dd6e1218a08f273d356bda23d507908f74`）四项发布校验全绿。
+
+### 十八、2026-12-11 续之二 —— 星盾安全门禁 G01/G02 修复与 1.0.6 发行包
+
+上传 `1.0.5` 触发星盾安全门禁 `XSS-G01-CHILD-PROCESS-ESCAPE` 与 `xss.secret.generic-api-key`，逐一清零并升版 **`1.0.6`**（commit `1de181f`）：
+
+1. **G01 清零**：移除 `src/bridge.mjs` 与 `src/core/ilink-creds.mjs` 中全部 `node:child_process` 引用（去掉默认 `powershell` 与 `icacls` 子进程调用，保留可注入测试钩子），`tianshu.plugin.json` 权限收窄回 `{ "fs": true, "net": true }`（去掉 `shell: true`），同步更新 `SETUP.md` 已知限制说明。
+2. **G02 清零**：`config.example.json` 与 `SETUP.md` 中的 `"token"` 示例占位符改为 `""`（空串，避免被静态扫描误判为通用 API key）。
+3. **验证**：`node --test` **286/286** 通过；`dist\tianshu-wechat-bridge-1.0.6.zip`（27 文件，71,514B，`source_commit=1de181f`，`release_id=rel_tianshu_wechat_bridge_106`，SHA-256 `420347ebfb4800da4fb6a3125a342639e44a3e1b95cedbc2304cfeaf298ac040`）四项发布校验全绿，包内 `child_process` 零命中。
