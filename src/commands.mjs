@@ -64,7 +64,7 @@ export function resolveSessionRef(ref, ordered) {
 /**
  * 创建命令处理器。
  * @param {object} deps
- * @param {object} deps.client    tianshu-client（listSessions/resumeSession/createSession/...）
+ * @param {object} deps.client    serve-client（listSessions/resumeSession/createSession/...）
  * @param {object} deps.store     ChatSessionStore
  * @param {object} deps.wsConfig  resolveWorkspaceConfig 的结果 { aliases, allowedRoots }
  * @param {string} deps.defaultCwd 未设工作区时的默认 cwd（config.serve.cwd）

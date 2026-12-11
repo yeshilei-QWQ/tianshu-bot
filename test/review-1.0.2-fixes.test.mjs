@@ -11,7 +11,7 @@ import { downloadMediaImage, isAllowedMediaUrl } from '../src/core/ilink-client.
 import { tightenAcl } from '../src/core/ilink-store.mjs'
 import { createAuditLogger, redactSecrets } from '../src/core/audit.mjs'
 import { resolveWorkspace, norm } from '../src/core/workspaces.mjs'
-import { TianshuClient } from '../src/core/tianshu-client.mjs'
+import { TianshuClient } from '../src/core/serve-client.mjs'
 import { createCommandHandler } from '../src/commands.mjs'
 import { ChatSessionStore } from '../src/core/sessions.mjs'
 import { IlinkChannel } from '../src/channels/ilink.mjs'

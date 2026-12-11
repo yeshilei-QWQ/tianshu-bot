@@ -194,7 +194,7 @@ test('wechat_status：未绑定时给出扫码指引', async () => {
   const status = contribution.tools.find((t) => t.name === 'wechat_status')
   const result = await status.execute({ args: {} })
   assert.match(result.content, /未绑定/)
-  assert.match(result.content, /ilink-login/)
+  assert.match(result.content, /扫码绑定/)
   assert.match(result.content, /缓冲消息：0 条/)
 
   contribution.dispose()
@@ -208,7 +208,7 @@ test('dispose 释放单例锁并复位状态', async () => {
   const after = mod.__state()
   assert.equal(after.activations, 0)
   assert.equal(after.started, false)
-  assert.equal(existsSync(join(tmp, 'bridge.lock')), false, 'dispose 后不应残留锁文件')
+  assert.equal(after.mode, null)
 })
 
 test('多次 activate 只启动一次桥（幂等）', async () => {
@@ -232,10 +232,11 @@ test('defaultConfig：安全默认值（无 homedir、ask 审批、空 allowedUs
   assert.deepEqual(cfg.channels?.ilink?.allowedUsers, [])
 })
 
-test('startBridge 抛错时回落工具模式（不释放锁、不退成 idle）', async () => {
+test('startBridge 抛错时回落工具模式（不退成 idle）', async () => {
   let pollerArgs = null
   mod.__setDeps({
-    createIlinkStore: () => ({
+    createSecretCredsStore: () => ({
+      async init() {},
       loadCredentials: () => ({ bot_token: 'tok', baseurl: 'https://ilink.example' }),
     }),
     startBridge: async () => {
@@ -252,7 +253,6 @@ test('startBridge 抛错时回落工具模式（不释放锁、不退成 idle）
     assert.ok(settled, `应回落 toolset，实际状态：${JSON.stringify(mod.__state())}`)
     assert.equal(mod.__state().reason, 'bridge-error: 通道启动失败')
     assert.ok(mod.__state().errors.some((e) => e.message.includes('通道启动失败')))
-    assert.equal(existsSync(join(tmp, 'bridge.lock')), true, '回落工具模式时不应释放锁')
     assert.ok(Array.isArray(pollerArgs?.allowedUsers), '应透传 allowedUsers')
     assert.equal(typeof pollerArgs?.onReject, 'function', '应透传 onReject')
     contribution.dispose()
@@ -264,7 +264,8 @@ test('startBridge 抛错时回落工具模式（不释放锁、不退成 idle）
 test('boundCredentials 读凭据抛错时不抛出异常，而是记录到 state.errors', async () => {
   let calls = 0
   mod.__setDeps({
-    createIlinkStore: () => ({
+    createSecretCredsStore: () => ({
+      async init() {},
       loadCredentials: () => {
         calls += 1
         if (calls === 1) return null
@@ -300,29 +301,27 @@ test('P2-13: host.isWorker 为真时进入 worker 只读模式，不启动后台
   c.dispose()
 })
 
-test('P2-18 + P1-2 + P2-12: 未绑定态释放 bridge.lock；出站白名单拒绝陌生人', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'tpi-unbound-'))
-  const cfgPath = join(dir, 'config.json')
-  writeFileSync(cfgPath, JSON.stringify({
-    stateDir: dir,
-    serve: {},
-    channels: { ilink: { enabled: true, stateDir: dir, allowedUsers: ['allowed-u1'] } },
-  }))
-  const prev = process.env.TIANSHU_BOT_PLUGIN_CONFIG
-  process.env.TIANSHU_BOT_PLUGIN_CONFIG = cfgPath
+test('P2-18 + P1-2 + P2-12: 未绑定态待命；出站白名单拒绝陌生人', async () => {
+  const storageMap = new Map([['allowedUsers', ['allowed-u1']]])
+  const storage = {
+    async get(k) { return storageMap.get(k) },
+    async set(k, v) { storageMap.set(k, v) },
+  }
   try {
-    const c = mod.default.activate({ log: { debug() {} } })
+    const c = mod.default.activate({ log: { debug() {} }, storage })
     assert.ok(await waitFor(() => mod.__state().mode === 'unbound'))
-    assert.equal(existsSync(join(dir, 'bridge.lock')), false, 'unbound 状态必须释放锁')
     c.dispose()
 
     // P1-2: 已绑定时 wechat_send 拒绝不在 allowedUsers 内的收信人
     mod.__setDeps({
-      createIlinkStore: () => ({ loadCredentials: () => ({ bot_token: 'T', baseurl: 'https://x' }) }),
+      createSecretCredsStore: () => ({
+        async init() {},
+        loadCredentials: () => ({ bot_token: 'T', baseurl: 'https://x' }),
+      }),
       startBridge: async () => ({ ok: false, reason: 'no-serve-target' }),
       startInboxPoller: async () => {},
     })
-    const c2 = mod.default.activate({ log: { debug() {} } })
+    const c2 = mod.default.activate({ log: { debug() {} }, storage })
     assert.ok(await waitFor(() => mod.__state().mode === 'toolset'))
     const sendTool = c2.tools.find((t) => t.name === 'wechat_send')
     const blocked = await sendTool.execute({ args: { to: 'stranger-999', text: 'hi' } })
@@ -331,9 +330,6 @@ test('P2-18 + P1-2 + P2-12: 未绑定态释放 bridge.lock；出站白名单拒�
     c2.dispose()
   } finally {
     mod.__setDeps()
-    if (prev === undefined) delete process.env.TIANSHU_BOT_PLUGIN_CONFIG
-    else process.env.TIANSHU_BOT_PLUGIN_CONFIG = prev
-    rmSync(dir, { recursive: true, force: true })
   }
 })
 
