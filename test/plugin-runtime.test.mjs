@@ -134,8 +134,8 @@ test('startInboxPoller：轮询出错走 onError 且不中断循环', async () =
   assert.equal(calls, 2, '出错后应继续下一轮，而不是退出')
 })
 
-test('startInboxPoller：allowedUsers 为空或省略时不限制（取消白名单）', async () => {
-  for (const allowedUsers of [undefined, [], ['*']]) {
+test('startInboxPoller：allowedUsers 为空或省略时全部拒绝（fail-closed）', async () => {
+  for (const allowedUsers of [undefined, []]) {
     const ac = new AbortController()
     const client = {
       getUpdates: async () => { ac.abort(); return { get_updates_buf: 'b' } },
@@ -156,10 +156,35 @@ test('startInboxPoller：allowedUsers 为空或省略时不限制（取消白名
       onInbound: (m) => inbound.push(m),
       onReject: (masked) => rejected.push(masked),
     })
-    assert.equal(buffer.size, 1, '取消白名单后应放行消息')
-    assert.equal(inbound.length, 1, '应触发 onInbound')
-    assert.deepEqual(rejected, [], '不应拒绝任何发送者')
+    assert.equal(buffer.size, 0, 'fail-closed 不应写入 buffer')
+    assert.equal(inbound.length, 0, 'fail-closed 不应触发 onInbound')
+    assert.deepEqual(rejected, ['o9cq80…'], 'onReject 只应收到掩码后的发送者 ID')
   }
+})
+
+test('startInboxPoller：显式 * 放行未被拉黑者，blockedUsers 优先拒绝', async () => {
+  const ac = new AbortController()
+  const client = {
+    getUpdates: async () => { ac.abort(); return { get_updates_buf: 'b' } },
+    normalizeInboundMessages: () => [
+      { from: 'wxid_bad', text: '黑名单消息' },
+      { from: 'wxid_good', text: '放行消息' },
+    ],
+  }
+  const buffer = createInboxBuffer()
+  const rejected = []
+  await startInboxPoller({
+    creds: fakeCreds(),
+    buffer,
+    client,
+    signal: ac.signal,
+    allowedUsers: ['*'],
+    blockedUsers: ['wxid_bad'],
+    sleep: async () => {},
+    onReject: (masked) => rejected.push(masked),
+  })
+  assert.deepEqual(buffer.peek().map((m) => m.text), ['放行消息'])
+  assert.equal(rejected.length, 1)
 })
 
 test('startInboxPoller：allowedUsers 仅放行名单内发送者，支持跨类型比对', async () => {

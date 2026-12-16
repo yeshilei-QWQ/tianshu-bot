@@ -80,6 +80,7 @@ export async function startInboxPoller({
   client,
   signal,
   allowedUsers = [],
+  blockedUsers = [],
   onError = () => {},
   retryMs = DEFAULT_POLL_RETRY_MS,
   retryMaxMs = DEFAULT_POLL_RETRY_MAX_MS,
@@ -92,10 +93,12 @@ export async function startInboxPoller({
   if (!cred?.bot_token) throw new Error('iLink 未登录（先完成扫码绑定）')
   const nap = sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)))
   const allowedList = Array.isArray(allowedUsers) ? allowedUsers.map(String) : []
+  const blockedList = Array.isArray(blockedUsers) ? blockedUsers.map(String) : []
   const isAllowed = (from) => {
-    if (allowedList.length === 0) return true
-    if (allowedList.includes('*')) return true
     const id = String(from)
+    if (blockedList.some((u) => u === id)) return false
+    if (allowedList.length === 0) return false
+    if (allowedList.includes('*')) return true
     return allowedList.some((u) => u === id)
   }
   let buf = creds.loadBuf()

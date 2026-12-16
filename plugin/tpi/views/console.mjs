@@ -68,6 +68,7 @@ function renderState(s) {
   el('unbindBtn').disabled = !s.bound
   el('loginBtn').disabled = Boolean(s.bound)
   el('allowedInput').value = Array.isArray(s.allowedUsers) ? s.allowedUsers.join('\n') : ''
+  el('blockedInput').value = Array.isArray(s.blockedUsers) ? s.blockedUsers.join('\n') : ''
 
   const lastErr = Array.isArray(s.errors) && s.errors.length > 0
     ? s.errors[s.errors.length - 1]
@@ -168,9 +169,22 @@ async function saveAllowedUsers() {
     : `保存失败：${res?.error || '未知错误'}`
 }
 
+async function saveBlockedUsers() {
+  const raw = el('blockedInput').value || ''
+  const blockedUsers = raw
+    .split(/[\r\n,]+/)
+    .map((s) => s.trim())
+    .filter(Boolean)
+  const res = await sendToHost({ type: 'saveBlockedUsers', blockedUsers })
+  el('blockedHint').textContent = res?.ok
+    ? `已保存 ${res.blockedUsers?.length ?? 0} 个黑名单用户。`
+    : `保存失败：${res?.error || '未知错误'}`
+}
+
 el('refreshBtn')?.addEventListener('click', refreshState)
 el('loginBtn')?.addEventListener('click', startLogin)
 el('unbindBtn')?.addEventListener('click', unbind)
 el('saveAllowedBtn')?.addEventListener('click', saveAllowedUsers)
+el('saveBlockedBtn')?.addEventListener('click', saveBlockedUsers)
 
 void refreshState()

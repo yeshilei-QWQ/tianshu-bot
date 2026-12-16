@@ -235,6 +235,7 @@ export async function startTpi3Bridge({
   const channel = new IlinkChannel({
     creds: ilinkCreds,
     allowedUsers: ilinkCfg.allowedUsers,
+    blockedUsers: ilinkCfg.blockedUsers,
     botAgent: ilinkCfg.botAgent,
     fetchImpl,
   })

@@ -40,6 +40,7 @@ export class IlinkChannel extends Channel {
     pollRetryMaxMs = POLL_RETRY_MAX_MS,
     sleep = defaultSleep,
     allowedUsers = [],
+    blockedUsers = [],
     fetchImpl,
   }) {
     super('ilink')
@@ -52,9 +53,10 @@ export class IlinkChannel extends Channel {
     this.pollRetryBaseMs = pollRetryBaseMs
     this.pollRetryMaxMs = pollRetryMaxMs
     this.sleep = sleep
-    // 发送者白名单：空数组或含 '*' = 不限制（任何能发消息给机器人的微信用户均可对话）。
-    // 注意：开启后微信账号即控制入口，请仅在可信环境使用，或显式填入自己的 chatId。
+    // 发送者白名单（fail-closed）：空数组默认拒绝一切；显式填入 chatId 或 '*' 才放行。
+    // blockedUsers 黑名单优先级更高：命中即拒绝，即使 allowedUsers 为空或含 '*'。
     this.allowedUsers = Array.isArray(allowedUsers) ? allowedUsers.map(String) : []
+    this.blockedUsers = Array.isArray(blockedUsers) ? blockedUsers.map(String) : []
     this.pendingApproval = new Map() // chatId -> { resolve, timer, seq }
     this._approvalSeq = 0
     this.contextTokens = new Map() // chatId -> 最近一条入站消息的 context_token（回复时回传）
@@ -64,11 +66,12 @@ export class IlinkChannel extends Channel {
     this.cred = null
   }
 
-  /** 空列表或含 '*' 表示不启用白名单；否则仅放行显式列出的 chatId。 */
+  /** 黑名单优先；白名单默认空=全拒（fail-closed），显式 '*' 才放行所有未被拉黑的 chatId。 */
   _isAllowed(chatId) {
-    if (this.allowedUsers.length === 0) return true
-    if (this.allowedUsers.includes('*')) return true
     const id = String(chatId)
+    if (Array.isArray(this.blockedUsers) && this.blockedUsers.some((u) => String(u) === id)) return false
+    if (this.allowedUsers.length === 0) return false
+    if (this.allowedUsers.includes('*')) return true
     // 两边都归一再比：配置里写数字、事件里给字符串时不会漏判。
     return this.allowedUsers.some((u) => String(u) === id)
   }

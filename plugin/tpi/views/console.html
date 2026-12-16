@@ -116,11 +116,20 @@
 
   <section class="card">
     <h2>允许对话的微信用户（allowedUsers）</h2>
-    <textarea id="allowedInput" placeholder="每行一个 chatId；留空表示不限制（任何能发给机器人的微信用户都可对话）"></textarea>
+    <textarea id="allowedInput" placeholder="每行一个 chatId；留空=默认拒绝（fail-closed）；填 * = 不限制（不推荐）"></textarea>
     <div class="actions">
       <button id="saveAllowedBtn" type="button">保存白名单</button>
     </div>
     <div id="saveHint" class="hint"></div>
+  </section>
+
+  <section class="card">
+    <h2>禁止对话的微信用户（blockedUsers）</h2>
+    <textarea id="blockedInput" placeholder="每行一个 chatId；优先级高于白名单，命中即拒绝（即使白名单为 *）"></textarea>
+    <div class="actions">
+      <button id="saveBlockedBtn" type="button">保存黑名单</button>
+    </div>
+    <div id="blockedHint" class="hint"></div>
   </section>
 
   <script type="module" src="./console.mjs"></script>

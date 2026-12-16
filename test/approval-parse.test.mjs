@@ -49,18 +49,22 @@ test('_parseApproval：非批准输入一律 reject（fail-closed）', () => {
   }
 })
 
-// 当前按用户要求取消白名单：空列表或 '*' 视为不限制，显式列表仍按 chatId 过滤。
-const allowed = (list) => {
+// 白名单默认拒绝（fail-closed）；只有显式 '*' 才不限制；blockedUsers 优先级最高。
+const allowed = (list, blocked = []) => {
   const ch = Object.create(IlinkChannel.prototype)
   ch.allowedUsers = list
+  ch.blockedUsers = blocked
   return (id) => ch._isAllowed(id)
 }
 
-test('_isAllowed：空名单或通配符表示不限制', () => {
+test('_isAllowed：空名单默认拒绝；显式 * 才放行；黑名单优先', () => {
   const isAllowed = allowed([])
-  assert.equal(isAllowed('wxid_anyone'), true)
-  assert.equal(isAllowed(''), true)
+  assert.equal(isAllowed('wxid_anyone'), false)
+  assert.equal(isAllowed(''), false)
   assert.equal(allowed(['*'])('wxid_anyone'), true)
+  assert.equal(allowed(['*'], ['wxid_bad'])('wxid_bad'), false)
+  assert.equal(allowed(['*'], ['wxid_bad'])('wxid_good'), true)
+  assert.equal(allowed(['wxid_me'], ['wxid_me'])('wxid_me'), false)
 })
 
 test('_isAllowed：只有名单内的 chatId 放行', () => {

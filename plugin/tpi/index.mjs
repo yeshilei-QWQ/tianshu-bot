@@ -31,6 +31,7 @@ const state = {
   bridge: null,
   creds: null,
   allowedUsers: [],
+  blockedUsers: [],
   lastInboundFrom: '',
   isWorker: false,
   abort: null,
@@ -66,7 +67,7 @@ export function defaultConfig() {
     serve: {},
     approvals: { policy: 'ask' },
     progress: { enabled: true },
-    channels: { ilink: { enabled: true, allowedUsers: [] } }, // 空数组 / 含 '*' = 不启用发送者白名单
+    channels: { ilink: { enabled: true, allowedUsers: [], blockedUsers: [] } }, // 白名单 fail-closed；blockedUsers 优先
     workspaces: {},
   }
 }
@@ -117,6 +118,10 @@ async function loadRuntimeConfig() {
       if (Array.isArray(storedAllowed) && storedAllowed.length > 0) {
         base.channels.ilink.allowedUsers = storedAllowed.map(String)
       }
+      const storedBlocked = await state.host.storage.get('blockedUsers')
+      if (Array.isArray(storedBlocked)) {
+        base.channels.ilink.blockedUsers = storedBlocked.map(String)
+      }
     } catch {
       /* best-effort */
     }
@@ -134,6 +139,9 @@ async function bootstrap(generation) {
 
     state.allowedUsers = Array.isArray(config.channels?.ilink?.allowedUsers)
       ? config.channels.ilink.allowedUsers.map(String)
+      : []
+    state.blockedUsers = Array.isArray(config.channels?.ilink?.blockedUsers)
+      ? config.channels.ilink.blockedUsers.map(String)
       : []
 
     const creds = deps.createSecretCredsStore({
@@ -187,6 +195,7 @@ async function bootstrap(generation) {
       client: getIlinkClient(),
       signal: controller.signal,
       allowedUsers: state.allowedUsers,
+      blockedUsers: state.blockedUsers,
       onError: noteError,
       onReject: (masked) => note(`拒绝未授权发送者 ${masked}（请在「微信桥」侧栏白名单里加上它）`),
       onInbound: (m) => {
@@ -262,9 +271,10 @@ function lastInboundFrom() {
 }
 
 function isAllowedOutbound(to) {
-  if (!Array.isArray(state.allowedUsers) || state.allowedUsers.length === 0) return true
-  if (state.allowedUsers.includes('*')) return true
   const id = String(to)
+  if (Array.isArray(state.blockedUsers) && state.blockedUsers.some((u) => String(u) === id)) return false
+  if (!Array.isArray(state.allowedUsers) || state.allowedUsers.length === 0) return false
+  if (state.allowedUsers.includes('*')) return true
   return state.allowedUsers.some((u) => String(u) === id)
 }
 
@@ -423,6 +433,7 @@ export async function handleUiMessage(_view, message) {
         botId: cred?.ilink_bot_id ? maskId(cred.ilink_bot_id) : '',
         userId: cred?.ilink_user_id ? maskId(cred.ilink_user_id) : '',
         allowedUsers: [...state.allowedUsers],
+        blockedUsers: [...state.blockedUsers],
         inboxSize: inbox.size,
         lastInboundAt: state.lastInboundAt,
         lastOutboundAt: state.lastOutboundAt,
@@ -459,6 +470,14 @@ export async function handleUiMessage(_view, message) {
           ilink_user_id: res.ilink_user_id,
         })
         await state.creds.flush?.()
+        // 扫码者本人自动加入白名单（仅在白名单为空、尚未配置 '*' 时），避免默认拒绝导致刚绑完无法对话。
+        if (res.ilink_user_id && Array.isArray(state.allowedUsers) && state.allowedUsers.length === 0) {
+          const next = [String(res.ilink_user_id)]
+          state.allowedUsers = next
+          if (typeof state.host?.storage?.set === 'function') {
+            await state.host.storage.set('allowedUsers', next)
+          }
+        }
         restartAfterBind()
         return {
           ok: true,
@@ -490,6 +509,18 @@ export async function handleUiMessage(_view, message) {
         await state.host.storage.set('allowedUsers', next)
       }
       return { ok: true, allowedUsers: [...state.allowedUsers] }
+    }
+
+    if (action === 'saveBlockedUsers') {
+      const raw = Array.isArray(message?.blockedUsers)
+        ? message.blockedUsers
+        : String(message?.blockedUsers ?? '').split(/[\r\n,]+/)
+      const next = raw.map((s) => String(s).trim()).filter(Boolean)
+      state.blockedUsers = next
+      if (typeof state.host?.storage?.set === 'function') {
+        await state.host.storage.set('blockedUsers', next)
+      }
+      return { ok: true, blockedUsers: [...state.blockedUsers] }
     }
 
     return { ok: false, error: `未知 UI 操作：${String(action)}` }

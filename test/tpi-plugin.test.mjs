@@ -382,6 +382,11 @@ test('TPI 3.0 宿主能力：host.net + host.secrets + ui.onMessage (getState/sa
     assert.deepEqual(saved.allowedUsers, ['u1', 'u2'])
     assert.deepEqual(storageMap.get('allowedUsers'), ['u1', 'u2'])
 
+    const blocked = await contribution.ui.onMessage({}, { type: 'saveBlockedUsers', blockedUsers: ['bad1'] })
+    assert.equal(blocked.ok, true)
+    assert.deepEqual(blocked.blockedUsers, ['bad1'])
+    assert.deepEqual(storageMap.get('blockedUsers'), ['bad1'])
+
     const unbound = await contribution.ui.onMessage({}, { type: 'unbind' })
     assert.equal(unbound.ok, true)
     assert.equal(unbound.bound, false)
@@ -425,6 +430,48 @@ test('pollLogin 走 UI 通道时使用有界短轮询（<15s），不再拖到�
     assert.equal(res.status, 'wait')
     assert.equal(calls.length, 1)
     assert.ok(calls[0].timeoutMs > 0 && calls[0].timeoutMs < 15_000, 'pollLogin 单次等待必须小于控制台 sendToHost 默认 15s 超时')
+    contribution.dispose()
+  } finally {
+    mod.__setDeps()
+  }
+})
+
+test('pollLogin confirmed：白名单为空时自动填入扫码者 ilink_user_id', async () => {
+  const storageMap = new Map()
+  const ilinkDefault = await import('../src/core/ilink-client.mjs')
+  mod.__setDeps({
+    startBridge: async () => ({ ok: false, reason: 'test' }),
+    startInboxPoller: async () => {},
+    ilink: {
+      ...ilinkDefault,
+      pollQRStatus: async () => ({
+        status: 'confirmed',
+        bot_token: 'BT',
+        baseurl: 'https://ilinkai.weixin.qq.com',
+        ilink_bot_id: 'bot-1',
+        ilink_user_id: 'owner-1',
+      }),
+    },
+  })
+  try {
+    const contribution = mod.default.activate({
+      log: { debug() {}, warn() {} },
+      secrets: {
+        async get() { return null },
+        async set() {},
+        async delete() {},
+      },
+      storage: {
+        async get(k) { return storageMap.get(k) },
+        async set(k, v) { storageMap.set(k, v) },
+      },
+    })
+    await waitFor(() => mod.__state().mode === 'unbound')
+    const res = await contribution.ui.onMessage({}, { type: 'pollLogin', qrcode: 'q1' })
+    assert.equal(res.status, 'confirmed')
+    assert.deepEqual(storageMap.get('allowedUsers'), ['owner-1'])
+    const s = await contribution.ui.onMessage({}, { type: 'getState' })
+    assert.deepEqual(s.allowedUsers, ['owner-1'])
     contribution.dispose()
   } finally {
     mod.__setDeps()
