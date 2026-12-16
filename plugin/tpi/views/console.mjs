@@ -4,14 +4,19 @@ let seq = 0
 const pending = new Map()
 let pollTimer = null
 
-function sendToHost(payload) {
+const DEFAULT_HOST_TIMEOUT_MS = 15_000
+// fetchQRCode 的 API 超时是 15s（src/core/ilink-client.mjs API_TIMEOUT_MS），
+// 控制台侧必须留出余量，否则会和插件内部超时赛跑、先报「宿主响应超时」。
+const START_LOGIN_TIMEOUT_MS = 30_000
+
+function sendToHost(payload, timeoutMs = DEFAULT_HOST_TIMEOUT_MS) {
   const id = `msg_${++seq}`
   const msg = { id, ...payload }
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
       pending.delete(id)
       reject(new Error('宿主响应超时'))
-    }, 15_000)
+    }, timeoutMs)
     pending.set(id, { resolve, reject, timer })
     if (typeof globalThis.tianshu?.postMessage === 'function') {
       globalThis.tianshu.postMessage(msg)
@@ -106,7 +111,7 @@ async function startLogin() {
   renderQrBox('正在获取二维码…')
 
   try {
-    const res = await sendToHost({ type: 'startLogin' })
+    const res = await sendToHost({ type: 'startLogin' }, START_LOGIN_TIMEOUT_MS)
     if (!res?.ok || !res.qrcode) {
       renderQrBox(`获取二维码失败：${res?.error || '未知错误'}`)
       return

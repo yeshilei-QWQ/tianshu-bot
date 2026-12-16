@@ -394,6 +394,43 @@ test('TPI 3.0 宿主能力：host.net + host.secrets + ui.onMessage (getState/sa
   }
 })
 
+test('pollLogin 走 UI 通道时使用有界短轮询（<15s），不再拖到宿主响应超时', async () => {
+  const calls = []
+  const ilinkDefault = await import('../src/core/ilink-client.mjs')
+  mod.__setDeps({
+    ilink: {
+      ...ilinkDefault,
+      pollQRStatus: async (opts) => {
+        calls.push(opts)
+        return { status: 'wait' }
+      },
+    },
+  })
+  try {
+    const contribution = mod.default.activate({
+      isWorker: true,
+      log: { debug() {}, warn() {} },
+      secrets: {
+        async get() { return null },
+        async set() {},
+        async delete() {},
+      },
+      storage: {
+        async get() { return undefined },
+        async set() {},
+      },
+    })
+    const res = await contribution.ui.onMessage({}, { type: 'pollLogin', qrcode: 'q1' })
+    assert.equal(res.ok, true)
+    assert.equal(res.status, 'wait')
+    assert.equal(calls.length, 1)
+    assert.ok(calls[0].timeoutMs > 0 && calls[0].timeoutMs < 15_000, 'pollLogin 单次等待必须小于控制台 sendToHost 默认 15s 超时')
+    contribution.dispose()
+  } finally {
+    mod.__setDeps()
+  }
+})
+
 test('清理', () => {
   cleanup()
 })

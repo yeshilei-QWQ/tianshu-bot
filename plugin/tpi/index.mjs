@@ -17,6 +17,8 @@ export const PLUGIN_ID = 'tianshu-wechat-bridge'
 
 const LOG_TAG = '[wechat-bridge]'
 const MAX_ERRORS = 20
+// UI 侧 pollLogin 单次等待上限（须小于 console.mjs 的 15s sendToHost 默认超时）。
+const QR_STATUS_POLL_TIMEOUT_MS = 8_000
 
 /** 进程级单例状态：桥是进程资源，不是会话资源。 */
 const inbox = createInboxBuffer()
@@ -426,9 +428,13 @@ export async function handleUiMessage(_view, message) {
     }
 
     if (action === 'pollLogin') {
+      // UI 通道有 15s 响应上限（console.mjs sendToHost）：这里不能沿用 35s 长轮询，
+      // 否则未扫码期间宿主响应必然在界面侧超时。超时由 apiGet 归一成 { status: 'wait' }，
+      // 控制台会按 1.5s 间隔重新发起下一次轮询。
       const res = await deps.ilink.pollQRStatus({
         qrcode: message?.qrcode,
         verifyCode: message?.verifyCode,
+        timeoutMs: QR_STATUS_POLL_TIMEOUT_MS,
         ...(state.fetchImpl ? { fetchImpl: state.fetchImpl } : {}),
       })
       if (res?.status === 'confirmed' && state.creds) {
