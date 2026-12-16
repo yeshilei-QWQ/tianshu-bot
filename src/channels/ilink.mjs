@@ -52,9 +52,8 @@ export class IlinkChannel extends Channel {
     this.pollRetryBaseMs = pollRetryBaseMs
     this.pollRetryMaxMs = pollRetryMaxMs
     this.sleep = sleep
-    // 发送者白名单：空数组 = 拒绝一切（fail-closed）。
-    // 微信账号不是身份凭证——谁能给 bot 发消息，谁就能驱动 agent 在本机跑命令。
-    // 所以默认必须是「没人被允许」，由用户在 config 里显式填入自己的 chatId。
+    // 发送者白名单：空数组或含 '*' = 不限制（任何能发消息给机器人的微信用户均可对话）。
+    // 注意：开启后微信账号即控制入口，请仅在可信环境使用，或显式填入自己的 chatId。
     this.allowedUsers = Array.isArray(allowedUsers) ? allowedUsers.map(String) : []
     this.pendingApproval = new Map() // chatId -> { resolve, timer, seq }
     this._approvalSeq = 0
@@ -65,9 +64,10 @@ export class IlinkChannel extends Channel {
     this.cred = null
   }
 
-  /** 只有显式列在 allowedUsers 里的 chatId 才放行；空列表等于全拒（fail-closed）。 */
+  /** 空列表或含 '*' 表示不启用白名单；否则仅放行显式列出的 chatId。 */
   _isAllowed(chatId) {
-    if (this.allowedUsers.length === 0) return false
+    if (this.allowedUsers.length === 0) return true
+    if (this.allowedUsers.includes('*')) return true
     const id = String(chatId)
     // 两边都归一再比：配置里写数字、事件里给字符串时不会漏判。
     return this.allowedUsers.some((u) => String(u) === id)

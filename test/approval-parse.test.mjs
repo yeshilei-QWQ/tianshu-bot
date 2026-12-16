@@ -49,18 +49,18 @@ test('_parseApproval：非批准输入一律 reject（fail-closed）', () => {
   }
 })
 
-// P0-2：微信账号不是身份凭证——谁能给 bot 发消息，谁就能驱动 agent 跑命令。
-// 白名单缺省为空，语义必须是「全拒」，而不是「不限」。
+// 当前按用户要求取消白名单：空列表或 '*' 视为不限制，显式列表仍按 chatId 过滤。
 const allowed = (list) => {
   const ch = Object.create(IlinkChannel.prototype)
   ch.allowedUsers = list
   return (id) => ch._isAllowed(id)
 }
 
-test('_isAllowed：空名单拒绝一切（fail-closed）', () => {
+test('_isAllowed：空名单或通配符表示不限制', () => {
   const isAllowed = allowed([])
-  assert.equal(isAllowed('wxid_anyone'), false)
-  assert.equal(isAllowed(''), false)
+  assert.equal(isAllowed('wxid_anyone'), true)
+  assert.equal(isAllowed(''), true)
+  assert.equal(allowed(['*'])('wxid_anyone'), true)
 })
 
 test('_isAllowed：只有名单内的 chatId 放行', () => {

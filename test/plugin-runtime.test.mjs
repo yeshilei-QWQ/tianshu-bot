@@ -134,8 +134,8 @@ test('startInboxPoller：轮询出错走 onError 且不中断循环', async () =
   assert.equal(calls, 2, '出错后应继续下一轮，而不是退出')
 })
 
-test('startInboxPoller：allowedUsers 为空或省略时全部拒绝（fail-closed）', async () => {
-  for (const allowedUsers of [undefined, []]) {
+test('startInboxPoller：allowedUsers 为空或省略时不限制（取消白名单）', async () => {
+  for (const allowedUsers of [undefined, [], ['*']]) {
     const ac = new AbortController()
     const client = {
       getUpdates: async () => { ac.abort(); return { get_updates_buf: 'b' } },
@@ -156,9 +156,9 @@ test('startInboxPoller：allowedUsers 为空或省略时全部拒绝（fail-clos
       onInbound: (m) => inbound.push(m),
       onReject: (masked) => rejected.push(masked),
     })
-    assert.equal(buffer.size, 0, 'fail-closed 不应写入 buffer')
-    assert.equal(inbound.length, 0, 'fail-closed 不应触发 onInbound')
-    assert.deepEqual(rejected, ['o9cq80…'], 'onReject 只应收到掩码后的发送者 ID')
+    assert.equal(buffer.size, 1, '取消白名单后应放行消息')
+    assert.equal(inbound.length, 1, '应触发 onInbound')
+    assert.deepEqual(rejected, [], '不应拒绝任何发送者')
   }
 })
 

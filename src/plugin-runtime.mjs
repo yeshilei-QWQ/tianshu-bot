@@ -93,7 +93,8 @@ export async function startInboxPoller({
   const nap = sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)))
   const allowedList = Array.isArray(allowedUsers) ? allowedUsers.map(String) : []
   const isAllowed = (from) => {
-    if (allowedList.length === 0) return false
+    if (allowedList.length === 0) return true
+    if (allowedList.includes('*')) return true
     const id = String(from)
     return allowedList.some((u) => u === id)
   }

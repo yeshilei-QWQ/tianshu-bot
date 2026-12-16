@@ -66,7 +66,7 @@ export function defaultConfig() {
     serve: {},
     approvals: { policy: 'ask' },
     progress: { enabled: true },
-    channels: { ilink: { enabled: true, allowedUsers: [] } },
+    channels: { ilink: { enabled: true, allowedUsers: [] } }, // 空数组 / 含 '*' = 不启用发送者白名单
     workspaces: {},
   }
 }
@@ -217,6 +217,19 @@ function ensureStarted() {
   })
 }
 
+/** 扫码绑定成功后立即按新凭据重启运行态（bridge/toolset），无需宿主重载插件。 */
+function restartAfterBind() {
+  state.generation += 1
+  try { state.abort?.abort() } catch { /* best-effort */ }
+  state.abort = null
+  try { state.bridge?.stop?.() } catch { /* best-effort */ }
+  state.bridge = null
+  state.started = false
+  state.mode = null
+  state.reason = ''
+  ensureStarted()
+}
+
 function shutdown() {
   state.generation += 1
   try { state.abort?.abort() } catch { /* best-effort */ }
@@ -249,7 +262,8 @@ function lastInboundFrom() {
 }
 
 function isAllowedOutbound(to) {
-  if (!Array.isArray(state.allowedUsers) || state.allowedUsers.length === 0) return false
+  if (!Array.isArray(state.allowedUsers) || state.allowedUsers.length === 0) return true
+  if (state.allowedUsers.includes('*')) return true
   const id = String(to)
   return state.allowedUsers.some((u) => String(u) === id)
 }
@@ -445,6 +459,7 @@ export async function handleUiMessage(_view, message) {
           ilink_user_id: res.ilink_user_id,
         })
         await state.creds.flush?.()
+        restartAfterBind()
         return {
           ok: true,
           status: 'confirmed',
