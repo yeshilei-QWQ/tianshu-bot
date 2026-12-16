@@ -1,4 +1,5 @@
-// console.mjs — 微信桥 COI 侧栏控制台逻辑（零外部依赖）
+// console.mjs — 微信桥 COI 侧栏控制台逻辑
+import { renderQrSvg } from './qr.mjs'
 
 let seq = 0
 const pending = new Map()
@@ -88,7 +89,15 @@ function renderQrBox(statusText, urlText = '') {
   statusEl.textContent = statusText
   qrBox.appendChild(statusEl)
   if (urlText) {
+    if (/^https?:\/\//i.test(urlText)) {
+      // qrcode_img_content 是登录链接，必须画成二维码；只显示文本用户没法扫。
+      const qrWrap = document.createElement('div')
+      qrWrap.className = 'qr-code'
+      qrWrap.innerHTML = renderQrSvg(urlText)
+      qrBox.appendChild(qrWrap)
+    }
     const urlEl = document.createElement('div')
+    urlEl.className = 'hint'
     urlEl.textContent = urlText
     qrBox.appendChild(urlEl)
   }
