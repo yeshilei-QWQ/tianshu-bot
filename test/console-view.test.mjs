@@ -34,6 +34,9 @@ function createMockDom() {
     createElement(tag) {
       return makeEl(tag)
     },
+    createElementNS(ns, tag) {
+      return { ...makeEl(tag), ns, attrs: {}, setAttribute(k, v) { this.attrs[k] = v } }
+    },
   }
   return { doc, elements }
 }
@@ -64,7 +67,7 @@ async function setupConsoleTest(t) {
   })
 
   await import(`../plugin/tpi/views/console.mjs?case=${Math.random()}`)
-  return { posted, elements, emitMessage: (data) => messageListener?.({ data }) }
+  return { doc, posted, elements, emitMessage: (data) => messageListener?.({ data }) }
 }
 
 test('console.mjs 启动发送 ready，收到 hello 后请求 getState 并正确处理 reply', async (t) => {
@@ -186,7 +189,7 @@ test('console.mjs 重复点击 startLogin 时丢弃过期响应与旧轮询', as
 })
 
 test('console.mjs unbind / saveAllowedUsers / saveBlockedUsers 在宿主报错时不抛出未捕获异常', async (t) => {
-  const { posted, elements, emitMessage } = await setupConsoleTest(t)
+  const { doc, posted, elements, emitMessage } = await setupConsoleTest(t)
 
   const unbindP = elements.get('unbindBtn').trigger('click')
   const unbindReq = posted[posted.length - 1]
@@ -194,14 +197,14 @@ test('console.mjs unbind / saveAllowedUsers / saveBlockedUsers 在宿主报错�
   await unbindP
   assert.equal(elements.get('lastError').textContent, '解绑失败：解绑超时')
 
-  elements.get('allowedInput').value = 'u1\nu2'
+  doc.getElementById('allowedInput').value = 'u1\nu2'
   const saveAllowedP = elements.get('saveAllowedBtn').trigger('click')
   const allowedReq = posted[posted.length - 1]
   emitMessage({ tpi: 'host', type: 'reply', id: allowedReq.data.id, ok: false, error: '白名单保存超时' })
   await saveAllowedP
   assert.equal(elements.get('saveHint').textContent, '保存失败：白名单保存超时')
 
-  elements.get('blockedInput').value = 'b1'
+  doc.getElementById('blockedInput').value = 'b1'
   const saveBlockedP = elements.get('saveBlockedBtn').trigger('click')
   const blockedReq = posted[posted.length - 1]
   emitMessage({ tpi: 'host', type: 'reply', id: blockedReq.data.id, ok: false, error: '黑名单保存超时' })
