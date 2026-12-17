@@ -1057,3 +1057,12 @@ node -e "const l=require('fs').readFileSync('.state/chat-sessions.jsonl','utf8')
    - **TPI 3.0（推荐主线，`feat/tpi-3.0`）**：版本 **`2.0.9`**（commit `a8591e2`，`dist\tianshu-wechat-bridge-2.0.9.zip`，25 文件，60,495 字节，SHA-256 `0FE14B42B2C74F6FB0F70AD0B45F065BB58E781FC763D2A508C6EA20C43E5B71`）；`node --test` **297/297 通过**，静态预检确认 `0 tianshu-client / 0 fs IO / 0 bare fetch(`，四项发行校验全绿。
    - **TPI 1.0（兼容旧宿主，`main`）**：版本 **`1.0.12`**（commit `4a9e454`，`dist\tianshu-wechat-bridge-1.0.12.zip`，27 文件，71,257 字节，SHA-256 `D7D4CAB6659C39C960A158B9D04C7E68A3598F3E2CB5C7059663C4C79EADEA5A`）；四项发行校验全绿，包内零 `tianshu-client`。
    - **状态**：已通过星盾门禁上传；本机无残留测试进程。
+
+### 二十一、2026-12-16 ～ 2026-12-17 —— TPI 3.0 控制台修复与星盾清零演进（`2.0.10` ～ `2.0.15`）
+
+- **`2.0.10`**（`0d2e9fc` / `94cf17c`）：将 `pollLogin` 改为有界短轮询（`QR_STATUS_POLL_TIMEOUT_MS = 8_000`），避免控制台先报「宿主响应超时」。
+- **`2.0.11`**（`c900239`）：新增 `plugin/tpi/views/qr.mjs` 与 `qrcode.mjs`，在控制台渲染可扫 SVG 微信二维码。
+- **`2.0.12`**（`3176f13`）：扫码绑定确认后自动重启切换到 `bridge` / `toolset`。
+- **`2.0.13`**（`3766490`）：恢复白名单 fail-closed 默认策略并在扫码绑定时自动填入扫码者 `ilink_user_id`，新增 `blockedUsers` 黑名单与控制台配置。
+- **`2.0.14`**（`684e3e6` / `5e3183d`）：`qr.mjs` 新增 `createQrSvgElement` 使用 `createElementNS` 构建 SVG DOM 节点，`console.mjs` 消除 `innerHTML`，星盾 G01/G02/G03/G07/G08 全零告警通过。
+- **`2.0.15`**：对齐 TPI 官方视图 iframe 通信协议（`parent.postMessage(..., '*')` 发送 `{ tpi: 'view', type: 'ready' | 'post', ... }`，监听 `{ tpi: 'host', type: 'hello' | 'reply' | 'push', ... }`，解决跨源 `location.origin` 丢包导致的宿主响应超时）；加固扫码并发 `loginGen` generation token 及 `unbind` / `saveAllowedUsers` / `saveBlockedUsers` 异常处理。
