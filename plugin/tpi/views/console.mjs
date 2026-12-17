@@ -5,6 +5,8 @@ let seq = 0
 const pending = new Map()
 let pollTimer = null
 let loginGen = 0
+let autoLoginTriggered = false
+let loginInFlight = false
 
 const DEFAULT_HOST_TIMEOUT_MS = 15_000
 // fetchQRCode 的 API 超时是 15s（src/core/ilink-client.mjs API_TIMEOUT_MS），
@@ -20,7 +22,7 @@ function postToHost(envelope) {
 }
 
 function sendToHost(payload, timeoutMs = DEFAULT_HOST_TIMEOUT_MS) {
-  const id = `msg_${++seq}`
+  const id = ++seq
   const msg = { tpi: 'view', type: 'post', id, message: payload }
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
@@ -45,11 +47,11 @@ globalThis.addEventListener?.('message', (event) => {
   }
   if (data.type === 'push') return
   if (data.type !== 'reply') return
-  const entry = data.id ? pending.get(data.id) : null
+  const entry = typeof data.id === 'number' ? pending.get(data.id) : null
   if (!entry) return
   clearTimeout(entry.timer)
   pending.delete(data.id)
-  if (data.ok === false) {
+  if (!data.ok) {
     entry.reject(new Error(data.error || '请求失败'))
     return
   }
@@ -111,10 +113,18 @@ function renderQrBox(statusText, urlText = '') {
   }
 }
 
-async function refreshState() {
+async function refreshState({ preserveQr = false } = {}) {
   try {
     const res = await sendToHost({ type: 'getState' })
     renderState(res)
+    if (res?.bound) {
+      autoLoginTriggered = false
+      stopPoll()
+      if (!preserveQr) renderQrBox('')
+    } else if (res && res.bound === false && !autoLoginTriggered && !loginInFlight && !pollTimer) {
+      autoLoginTriggered = true
+      void startLogin()
+    }
   } catch (err) {
     el('lastError').textContent = err?.message ?? String(err)
   }
@@ -122,6 +132,7 @@ async function refreshState() {
 
 function stopPoll() {
   loginGen += 1
+  loginInFlight = false
   if (pollTimer) {
     clearTimeout(pollTimer)
     pollTimer = null
@@ -131,11 +142,13 @@ function stopPoll() {
 
 async function startLogin() {
   const gen = stopPoll()
+  loginInFlight = true
   renderQrBox('正在获取二维码…')
 
   try {
     const res = await sendToHost({ type: 'startLogin' }, START_LOGIN_TIMEOUT_MS)
     if (gen !== loginGen) return
+    loginInFlight = false
     if (!res?.ok || !res.qrcode) {
       renderQrBox(`获取二维码失败：${res?.error || '未知错误'}`)
       return
@@ -144,6 +157,7 @@ async function startLogin() {
     pollLoginLoop(res.qrcode, res.qrcodeUrl || res.qrcode, gen)
   } catch (err) {
     if (gen !== loginGen) return
+    loginInFlight = false
     renderQrBox(`获取二维码失败：${err?.message ?? err}`)
   }
 }
@@ -156,7 +170,7 @@ async function pollLoginLoop(qrcode, qrDisplay, gen) {
     if (res?.status === 'confirmed') {
       pollTimer = null
       renderQrBox('绑定成功！')
-      await refreshState()
+      await refreshState({ preserveQr: true })
       return
     }
     if (res?.status === 'expired') {
@@ -173,6 +187,7 @@ async function pollLoginLoop(qrcode, qrDisplay, gen) {
 
 async function unbind() {
   stopPoll()
+  autoLoginTriggered = false
   try {
     await sendToHost({ type: 'unbind' })
     renderQrBox('')

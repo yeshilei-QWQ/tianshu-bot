@@ -1065,4 +1065,5 @@ node -e "const l=require('fs').readFileSync('.state/chat-sessions.jsonl','utf8')
 - **`2.0.12`**（`3176f13`）：扫码绑定确认后自动重启切换到 `bridge` / `toolset`。
 - **`2.0.13`**（`3766490`）：恢复白名单 fail-closed 默认策略并在扫码绑定时自动填入扫码者 `ilink_user_id`，新增 `blockedUsers` 黑名单与控制台配置。
 - **`2.0.14`**（`684e3e6` / `5e3183d`）：`qr.mjs` 新增 `createQrSvgElement` 使用 `createElementNS` 构建 SVG DOM 节点，`console.mjs` 消除 `innerHTML`，星盾 G01/G02/G03/G07/G08 全零告警通过。
-- **`2.0.15`**：对齐 TPI 官方视图 iframe 通信协议（`parent.postMessage(..., '*')` 发送 `{ tpi: 'view', type: 'ready' | 'post', ... }`，监听 `{ tpi: 'host', type: 'hello' | 'reply' | 'push', ... }`，解决跨源 `location.origin` 丢包导致的宿主响应超时）；加固扫码并发 `loginGen` generation token 及 `unbind` / `saveAllowedUsers` / `saveBlockedUsers` 异常处理。
+- **`2.0.15`**（`ebe7109` / `6a4867d` / `1873ec5`）：对齐 TPI 官方视图 iframe 通信协议（`parent.postMessage(..., '*')` 发送 `{ tpi: 'view', type: 'ready' | 'post', ... }`，监听 `{ tpi: 'host', type: 'hello' | 'reply' | 'push', ... }`，解决跨源 `location.origin` 丢包导致的宿主响应超时）；加固扫码并发 `loginGen` generation token 及 `unbind` / `saveAllowedUsers` / `saveBlockedUsers` 异常处理。
+- **`2.0.16`**：修复 `console.mjs` 中 `post` 请求 `id` 为字符串 `msg_N` 导致被宿主静默丢弃的问题，改为正整数自增 `const id = ++seq`（与 `tpi2.md` `nextId++` 契约一致）。

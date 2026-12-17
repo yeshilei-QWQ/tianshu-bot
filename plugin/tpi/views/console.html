@@ -9,128 +9,299 @@
       color-scheme: light dark;
       --bg: var(--tianshu-bg-primary, #111318);
       --card: var(--tianshu-bg-secondary, #1a1d24);
+      --surface: var(--tianshu-bg-tertiary, rgba(127, 137, 158, 0.08));
       --border: var(--tianshu-border-color, #2a2f3a);
       --text: var(--tianshu-text-primary, #e6e9ef);
       --muted: var(--tianshu-text-secondary, #9aa3b2);
       --accent: var(--tianshu-accent-color, #4c8dff);
       --danger: var(--tianshu-danger-color, #e05252);
       --ok: var(--tianshu-success-color, #3fb950);
+      --mono: var(--tianshu-font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
     }
     * { box-sizing: border-box; }
     body {
       margin: 0;
-      padding: 16px;
+      padding: 20px 16px 28px;
       font-family: var(--tianshu-font-sans, system-ui, -apple-system, sans-serif);
       font-size: 13px;
       line-height: 1.5;
       background: var(--bg);
       color: var(--text);
     }
-    h1 { font-size: 16px; margin: 0 0 12px; }
-    h2 { font-size: 13px; margin: 0 0 8px; color: var(--muted); font-weight: 600; }
+    .page {
+      max-width: 760px;
+      margin: 0 auto;
+    }
+    .page-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 14px;
+      flex-wrap: wrap;
+    }
+    .title-group h1 {
+      font-size: 17px;
+      font-weight: 600;
+      margin: 0;
+      letter-spacing: -0.01em;
+    }
+    .subtitle {
+      margin: 2px 0 0;
+      font-size: 12px;
+      color: var(--muted);
+    }
     .card {
       background: var(--card);
       border: 1px solid var(--border);
-      border-radius: 8px;
-      padding: 12px;
-      margin-bottom: 12px;
+      border-radius: 10px;
+      padding: 14px 16px;
+      margin-bottom: 14px;
     }
-    .row { display: flex; justify-content: space-between; gap: 8px; margin: 4px 0; }
-    .label { color: var(--muted); }
+    .card-header {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 12px;
+      flex-wrap: wrap;
+    }
+    .card-header h2 {
+      font-size: 13px;
+      margin: 0;
+      color: var(--text);
+      font-weight: 600;
+    }
+    .card-meta {
+      font-size: 11px;
+      color: var(--muted);
+    }
+    .stat-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(195px, 1fr));
+      gap: 8px;
+    }
+    .stat-cell {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 8px 10px;
+      min-width: 0;
+    }
+    .label {
+      display: block;
+      font-size: 11px;
+      color: var(--muted);
+      margin-bottom: 3px;
+    }
+    .stat-value {
+      display: block;
+      font-family: var(--mono);
+      font-size: 12px;
+      font-weight: 500;
+      color: var(--text);
+      overflow-wrap: anywhere;
+      word-break: break-word;
+    }
     .badge {
-      display: inline-block;
-      padding: 1px 8px;
+      display: inline-flex;
+      align-items: center;
+      padding: 2px 10px;
       border-radius: 999px;
       font-size: 12px;
+      font-weight: 500;
       border: 1px solid var(--border);
+      background: var(--surface);
     }
-    .badge.ok { color: var(--ok); border-color: var(--ok); }
-    .badge.warn { color: var(--danger); border-color: var(--danger); }
-    .actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
+    .badge.ok {
+      color: var(--ok);
+      border-color: var(--ok);
+      background: rgba(63, 185, 80, 0.12);
+    }
+    .badge.warn {
+      color: var(--danger);
+      border-color: var(--danger);
+      background: rgba(224, 82, 82, 0.12);
+    }
+    .err {
+      margin-top: 10px;
+      padding: 8px 12px;
+      border-radius: 8px;
+      font-size: 12px;
+      color: var(--danger);
+      background: rgba(224, 82, 82, 0.1);
+      border: 1px solid rgba(224, 82, 82, 0.35);
+      overflow-wrap: anywhere;
+    }
+    #lastError:empty { display: none; }
+    .actions {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+      margin-top: 12px;
+    }
     button {
       background: var(--accent);
       color: #fff;
-      border: none;
-      border-radius: 6px;
-      padding: 6px 12px;
+      border: 1px solid transparent;
+      border-radius: 7px;
+      padding: 7px 14px;
       font-size: 12px;
+      font-weight: 500;
       cursor: pointer;
+      transition: opacity 0.15s ease, transform 0.1s ease, background-color 0.15s ease, border-color 0.15s ease;
     }
+    button:hover:not(:disabled) { opacity: 0.9; }
+    button:active:not(:disabled) { transform: translateY(1px); }
     button.secondary {
       background: transparent;
       color: var(--text);
-      border: 1px solid var(--border);
+      border-color: var(--border);
     }
-    button.danger { background: var(--danger); }
-    button:disabled { opacity: 0.5; cursor: not-allowed; }
-    textarea {
-      width: 100%;
-      min-height: 76px;
-      background: var(--bg);
-      color: var(--text);
-      border: 1px solid var(--border);
-      border-radius: 6px;
-      padding: 8px;
-      font-family: var(--tianshu-font-mono, ui-monospace, monospace);
-      font-size: 12px;
-      resize: vertical;
+    button.secondary:hover:not(:disabled) {
+      background: var(--surface);
     }
-    .hint { color: var(--muted); font-size: 12px; margin-top: 6px; }
+    button.danger {
+      background: rgba(224, 82, 82, 0.12);
+      color: var(--danger);
+      border-color: rgba(224, 82, 82, 0.45);
+    }
+    button.danger:hover:not(:disabled) {
+      background: var(--danger);
+      color: #fff;
+      border-color: var(--danger);
+    }
+    button:disabled {
+      opacity: 0.42;
+      cursor: not-allowed;
+    }
     .qr-box {
-      margin-top: 10px;
-      padding: 10px;
+      margin-top: 12px;
+      padding: 14px;
       border: 1px dashed var(--border);
-      border-radius: 6px;
+      border-radius: 8px;
+      background: var(--surface);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      text-align: center;
+      gap: 8px;
       word-break: break-all;
     }
     .qr-code {
       display: inline-block;
-      margin-top: 8px;
-      padding: 8px;
-      border-radius: 6px;
+      padding: 10px;
+      border-radius: 8px;
       background: #ffffff;
+      box-shadow: 0 2px 10px rgba(0, 0, 0, 0.18);
     }
-    .qr-code svg { display: block; width: 240px; height: 240px; }
-    .err { color: var(--danger); font-size: 12px; margin-top: 6px; }
+    .qr-code svg { display: block; width: 220px; height: 220px; }
+    .rules-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+      gap: 14px;
+    }
+    .rules-grid .card { margin-bottom: 0; }
+    textarea {
+      width: 100%;
+      min-height: 88px;
+      background: var(--bg);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 7px;
+      padding: 9px 10px;
+      font-family: var(--mono);
+      font-size: 12px;
+      line-height: 1.45;
+      resize: vertical;
+      outline: none;
+      transition: border-color 0.15s ease, box-shadow 0.15s ease;
+    }
+    textarea:focus {
+      border-color: var(--accent);
+      box-shadow: 0 0 0 3px rgba(76, 141, 255, 0.18);
+    }
+    .hint {
+      color: var(--muted);
+      font-size: 12px;
+      margin-top: 8px;
+      overflow-wrap: anywhere;
+    }
+    .qr-box .hint { margin-top: 0; }
   </style>
 </head>
 <body>
-  <h1>微信桥控制台</h1>
+  <main class="page">
+    <header class="page-header">
+      <div class="title-group">
+        <h1>微信桥控制台</h1>
+        <p class="subtitle">管理腾讯 iLink 微信通道绑定与对话访问名单</p>
+      </div>
+      <span id="boundBadge" class="badge">-</span>
+    </header>
 
-  <section class="card">
-    <h2>连接状态</h2>
-    <div class="row"><span class="label">运行模式</span><span id="mode">-</span></div>
-    <div class="row"><span class="label">绑定状态</span><span id="boundBadge" class="badge">-</span></div>
-    <div class="row"><span class="label">Bot ID</span><span id="botId">-</span></div>
-    <div class="row"><span class="label">缓冲消息</span><span id="inboxSize">0</span></div>
-    <div class="row"><span class="label">最近入站</span><span id="lastInbound">无</span></div>
-    <div class="row"><span class="label">最近出站</span><span id="lastOutbound">无</span></div>
-    <div id="lastError" class="err"></div>
-    <div class="actions">
-      <button id="refreshBtn" class="secondary" type="button">刷新状态</button>
-      <button id="loginBtn" type="button">扫码绑定</button>
-      <button id="unbindBtn" class="danger" type="button" disabled>解绑微信</button>
-    </div>
-    <div id="qrBox"></div>
-  </section>
+    <section class="card">
+      <div class="card-header">
+        <h2>连接状态</h2>
+        <span class="card-meta">实时运行摘要</span>
+      </div>
+      <div class="stat-grid">
+        <div class="stat-cell">
+          <span class="label">运行模式</span>
+          <span id="mode" class="stat-value">-</span>
+        </div>
+        <div class="stat-cell">
+          <span class="label">Bot ID</span>
+          <span id="botId" class="stat-value">-</span>
+        </div>
+        <div class="stat-cell">
+          <span class="label">缓冲消息</span>
+          <span id="inboxSize" class="stat-value">0</span>
+        </div>
+        <div class="stat-cell">
+          <span class="label">最近入站</span>
+          <span id="lastInbound" class="stat-value">无</span>
+        </div>
+        <div class="stat-cell">
+          <span class="label">最近出站</span>
+          <span id="lastOutbound" class="stat-value">无</span>
+        </div>
+      </div>
+      <div id="lastError" class="err"></div>
+      <div class="actions">
+        <button id="refreshBtn" class="secondary" type="button">刷新状态</button>
+        <button id="loginBtn" type="button">扫码绑定</button>
+        <button id="unbindBtn" class="danger" type="button" disabled>解绑微信</button>
+      </div>
+      <div id="qrBox"></div>
+    </section>
 
-  <section class="card">
-    <h2>允许对话的微信用户（allowedUsers）</h2>
-    <textarea id="allowedInput" placeholder="每行一个 chatId；留空=默认拒绝（fail-closed）；填 * = 不限制（不推荐）"></textarea>
-    <div class="actions">
-      <button id="saveAllowedBtn" type="button">保存白名单</button>
-    </div>
-    <div id="saveHint" class="hint"></div>
-  </section>
+    <div class="rules-grid">
+      <section class="card">
+        <div class="card-header">
+          <h2>允许对话的微信用户</h2>
+          <span class="card-meta">allowedUsers</span>
+        </div>
+        <textarea id="allowedInput" placeholder="每行一个 chatId；留空=默认拒绝（fail-closed）；填 * = 不限制（不推荐）"></textarea>
+        <div class="actions">
+          <button id="saveAllowedBtn" type="button">保存白名单</button>
+        </div>
+        <div id="saveHint" class="hint"></div>
+      </section>
 
-  <section class="card">
-    <h2>禁止对话的微信用户（blockedUsers）</h2>
-    <textarea id="blockedInput" placeholder="每行一个 chatId；优先级高于白名单，命中即拒绝（即使白名单为 *）"></textarea>
-    <div class="actions">
-      <button id="saveBlockedBtn" type="button">保存黑名单</button>
+      <section class="card">
+        <div class="card-header">
+          <h2>禁止对话的微信用户</h2>
+          <span class="card-meta">blockedUsers</span>
+        </div>
+        <textarea id="blockedInput" placeholder="每行一个 chatId；优先级高于白名单，命中即拒绝（即使白名单为 *）"></textarea>
+        <div class="actions">
+          <button id="saveBlockedBtn" type="button">保存黑名单</button>
+        </div>
+        <div id="blockedHint" class="hint"></div>
+      </section>
     </div>
-    <div id="blockedHint" class="hint"></div>
-  </section>
+  </main>
 
   <script type="module" src="./console.mjs"></script>
 </body>

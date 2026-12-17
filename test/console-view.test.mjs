@@ -84,7 +84,8 @@ test('console.mjs 启动发送 ready，收到 hello 后请求 getState 并正确
   assert.equal(posted[1].targetOrigin, '*')
   assert.equal(posted[1].data.tpi, 'view')
   assert.equal(posted[1].data.type, 'post')
-  assert.match(posted[1].data.id, /^msg_\d+$/)
+  assert.equal(typeof posted[1].data.id, 'number')
+  assert.ok(Number.isInteger(posted[1].data.id) && posted[1].data.id > 0)
   assert.deepEqual(posted[1].data.message, { type: 'getState' })
 
   emitMessage({
@@ -108,6 +109,48 @@ test('console.mjs 启动发送 ready，收到 hello 后请求 getState 并正确
   assert.equal(elements.get('boundBadge').textContent, '已绑定')
   assert.equal(elements.get('botId').textContent, 'bot_123')
   assert.equal(elements.get('inboxSize').textContent, '2 条')
+  assert.equal(posted.some((m) => m.data?.message?.type === 'startLogin'), false, '已绑定时不应自动触发 startLogin')
+})
+
+test('console.mjs 未绑定时打开页面自动触发一次 startLogin 并渲染二维码', async (t) => {
+  const { posted, elements, emitMessage } = await setupConsoleTest(t)
+
+  emitMessage({ tpi: 'host', type: 'hello', context: {} })
+  const getStateReq = posted[1]
+  assert.deepEqual(getStateReq.data.message, { type: 'getState' })
+
+  emitMessage({
+    tpi: 'host',
+    type: 'reply',
+    id: getStateReq.data.id,
+    ok: true,
+    value: { mode: 'unbound', bound: false, inboxSize: 0, allowedUsers: [], blockedUsers: [], errors: [] },
+  })
+  await new Promise((r) => setTimeout(r, 0))
+
+  const startLoginReqs = posted.filter((m) => m.data?.message?.type === 'startLogin')
+  assert.equal(startLoginReqs.length, 1, '未绑定时应自动发起一次 startLogin')
+  assert.equal(typeof startLoginReqs[0].data.id, 'number')
+
+  emitMessage({
+    tpi: 'host',
+    type: 'reply',
+    id: startLoginReqs[0].data.id,
+    ok: true,
+    value: { ok: true, qrcode: 'qr_auto', qrcodeUrl: 'https://liteapp.weixin.qq.com/q/auto' },
+  })
+  await new Promise((r) => setTimeout(r, 0))
+
+  const qrBox = elements.get('qrBox')
+  assert.equal(qrBox.className, 'qr-box')
+  assert.ok(qrBox.children.some((c) => c.className === 'qr-code'), '应渲染二维码节点')
+
+  // 回复 expired 结束 pollLoginLoop，避免测试残留定时器
+  const pollReq = posted.find((m) => m.data?.message?.type === 'pollLogin')
+  if (pollReq) {
+    emitMessage({ tpi: 'host', type: 'reply', id: pollReq.data.id, ok: true, value: { status: 'expired' } })
+    await new Promise((r) => setTimeout(r, 0))
+  }
 })
 
 test('console.mjs 收到 ok:false 的 reply 时拒绝并展示错误', async (t) => {
@@ -180,9 +223,10 @@ test('console.mjs 重复点击 startLogin 时丢弃过期响应与旧轮询', as
     ok: true,
     value: { ok: true },
   })
+  await new Promise((r) => setTimeout(r, 0))
   const refreshAfterUnbind = posted[posted.length - 1]
   if (refreshAfterUnbind?.data?.message?.type === 'getState') {
-    emitMessage({ tpi: 'host', type: 'reply', id: refreshAfterUnbind.data.id, ok: true, value: { mode: 'unbound', bound: false } })
+    emitMessage({ tpi: 'host', type: 'reply', id: refreshAfterUnbind.data.id, ok: true, value: { mode: 'bound', bound: true } })
   }
   await unbindPromise
   assert.notEqual(elements.get('qrBox').children?.[0]?.textContent, '绑定成功！')
