@@ -4,7 +4,13 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { createHostFetchAdapter, createSecretCredsStore } from '../src/core/tpi3-adapters.mjs'
+import { DatabaseSync } from 'node:sqlite'
+import {
+  createHostFetchAdapter,
+  createKvStorage,
+  createSecretCredsStore,
+  createStorageSessionStore,
+} from '../src/core/tpi3-adapters.mjs'
 
 test('createHostFetchAdapter 适配 method/headers/body/signal 与大小写不敏感响应头', async () => {
   const calls = []
@@ -170,4 +176,66 @@ test('createSecretCredsStore 优先使用 host.storage 持久化游标且不写�
   await store2.flush()
   assert.equal(store2.loadBuf(), '')
   assert.equal(storageMap.has('ilink_updates_buf'), false)
+})
+
+test('TPI 3.0 openDatabase(SQLite)：createKvStorage / createSecretCredsStore / createStorageSessionStore 真正落库持久化', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tianshu-tpi3-sqlite-'))
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+
+  const makeHostStorage = () => ({
+    async dataDir() { return dir },
+    openDatabase(fileName) {
+      return new DatabaseSync(path.join(dir, fileName))
+    },
+  })
+
+  // 1) KV 读写删 + 跨实例恢复
+  const kv1 = createKvStorage(makeHostStorage())
+  assert.equal(kv1.persistent, true)
+  assert.equal(kv1.backend, 'sqlite')
+  assert.equal(await kv1.get('missingKey'), undefined)
+  await kv1.set('allowedUsers', ['o9cq80-a', 'o9cq80-b'])
+  await kv1.set('bridgeConfig', { serve: { baseUrl: 'http://127.0.0.1:3210' } })
+  kv1.close()
+
+  const kv2 = createKvStorage(makeHostStorage())
+  let kv3 = null
+  try {
+    assert.deepEqual(await kv2.get('allowedUsers'), ['o9cq80-a', 'o9cq80-b'])
+    assert.deepEqual(await kv2.get('bridgeConfig'), { serve: { baseUrl: 'http://127.0.0.1:3210' } })
+    await kv2.delete('bridgeConfig')
+    assert.equal(await kv2.get('bridgeConfig'), undefined)
+
+    // 2) 游标 + 会话映射复用同一 kv 适配器落库并跨实例恢复
+    const secretMap = new Map()
+    const secrets = {
+      async get(k) { return secretMap.get(k) ?? null },
+      async set(k, v) { secretMap.set(k, v) },
+      async delete(k) { secretMap.delete(k) },
+    }
+    const creds1 = createSecretCredsStore({ secrets, storage: kv2 })
+    await creds1.init()
+    creds1.saveBuf('sqlite-cursor-42')
+    await creds1.flush()
+
+    const sess1 = createStorageSessionStore({ storage: kv2 })
+    await sess1.init()
+    sess1.set('chat-1', 'sess-99')
+    sess1.setCwd('chat-1', 'D:/work/demo')
+    await sess1.flush()
+    kv2.close()
+
+    kv3 = createKvStorage(makeHostStorage())
+    const creds2 = createSecretCredsStore({ secrets, storage: kv3 })
+    await creds2.init()
+    assert.equal(creds2.loadBuf(), 'sqlite-cursor-42')
+
+    const sess2 = createStorageSessionStore({ storage: kv3 })
+    await sess2.init()
+    assert.equal(sess2.get('chat-1'), 'sess-99')
+    assert.equal(sess2.getCwd('chat-1'), 'D:/work/demo')
+  } finally {
+    kv2.close()
+    kv3?.close()
+  }
 })

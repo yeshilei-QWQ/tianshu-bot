@@ -8,6 +8,7 @@
 import { defineTianshuPlugin } from './tpi.mjs'
 import { startTpi3Bridge, CHUNK_CHARS } from '../../src/tpi3-bridge.mjs'
 import { createHostFetchAdapter } from '../../src/core/tpi3-net.mjs'
+import { createKvStorage } from '../../src/core/tpi3-storage.mjs'
 import { createSecretCredsStore } from '../../src/core/tpi3-secrets.mjs'
 import * as ilink from '../../src/core/ilink-client.mjs'
 import { maskId, createInboxBuffer, startInboxPoller, sendChunkedText } from '../../src/plugin-runtime.mjs'
@@ -36,10 +37,14 @@ const state = {
   isWorker: false,
   abort: null,
   host: null,
+  kv: null,
   fetchImpl: null,
   activations: 0,
   lastInboundAt: 0,
   lastOutboundAt: 0,
+  rejectedCount: 0,
+  lastRejectedAt: 0,
+  lastRejectedFrom: '',
   errors: [],
 }
 
@@ -50,6 +55,22 @@ function note(message) {
   } catch {
     /* 宿主 stdio 可能已关 */
   }
+}
+
+function noteWarn(message) {
+  try {
+    if (typeof state.host?.log?.warn === 'function') state.host.log.warn(message)
+    else note(message)
+  } catch {
+    /* 宿主 stdio 可能已关 */
+  }
+}
+
+function ensureStorageReady() {
+  if (!state.kv) {
+    state.kv = createKvStorage(state.host?.storage)
+  }
+  return state.kv
 }
 
 function noteError(err) {
@@ -101,9 +122,11 @@ function getIlinkClient() {
 
 async function loadRuntimeConfig() {
   const base = defaultConfig()
-  if (typeof state.host?.storage?.get === 'function') {
+  let allowedUsersExplicit = false
+  const kv = ensureStorageReady()
+  if (kv.persistent) {
     try {
-      const storedCfg = await state.host.storage.get('bridgeConfig')
+      const storedCfg = await kv.get('bridgeConfig')
       if (storedCfg && typeof storedCfg === 'object') {
         Object.assign(base, storedCfg)
         if (storedCfg.serve) base.serve = { ...base.serve, ...storedCfg.serve }
@@ -112,13 +135,17 @@ async function loadRuntimeConfig() {
             ...base.channels,
             ilink: { ...base.channels.ilink, ...storedCfg.channels.ilink },
           }
+          if (Array.isArray(storedCfg.channels.ilink.allowedUsers)) {
+            allowedUsersExplicit = true
+          }
         }
       }
-      const storedAllowed = await state.host.storage.get('allowedUsers')
-      if (Array.isArray(storedAllowed) && storedAllowed.length > 0) {
+      const storedAllowed = await kv.get('allowedUsers')
+      if (Array.isArray(storedAllowed)) {
         base.channels.ilink.allowedUsers = storedAllowed.map(String)
+        allowedUsersExplicit = true
       }
-      const storedBlocked = await state.host.storage.get('blockedUsers')
+      const storedBlocked = await kv.get('blockedUsers')
       if (Array.isArray(storedBlocked)) {
         base.channels.ilink.blockedUsers = storedBlocked.map(String)
       }
@@ -126,7 +153,7 @@ async function loadRuntimeConfig() {
       /* best-effort */
     }
   }
-  return base
+  return { config: base, allowedUsersExplicit }
 }
 
 async function bootstrap(generation) {
@@ -134,7 +161,8 @@ async function bootstrap(generation) {
   const alive = () => state.started && state.generation === generation
 
   try {
-    const config = await loadRuntimeConfig()
+    const kv = ensureStorageReady()
+    const { config, allowedUsersExplicit } = await loadRuntimeConfig()
     if (!alive()) return
 
     state.allowedUsers = Array.isArray(config.channels?.ilink?.allowedUsers)
@@ -146,17 +174,35 @@ async function bootstrap(generation) {
 
     const creds = deps.createSecretCredsStore({
       secrets: state.host?.secrets,
-      storage: state.host?.storage,
+      storage: kv,
     })
     if (typeof creds.init === 'function') await creds.init()
     if (!alive()) return
     state.creds = creds
 
-    if (!creds.loadCredentials()?.bot_token) {
+    const cred = creds.loadCredentials()
+    if (!cred?.bot_token) {
       state.mode = 'unbound'
       state.reason = 'not-bound'
       note('未绑定微信：请在「微信桥」侧栏控制台扫码绑定')
       return
+    }
+
+    // 存量已绑定但从未落盘过 allowedUsers（例如从 2.0.16 升级）：自动回填绑定者本人，
+    // 若用户曾显式保存空数组（allowedUsersExplicit=true），则严格尊重 fail-closed 不覆盖。
+    if (!allowedUsersExplicit && state.allowedUsers.length === 0 && cred.ilink_user_id) {
+      const next = [String(cred.ilink_user_id)]
+      state.allowedUsers = next
+      if (config.channels?.ilink) {
+        config.channels.ilink.allowedUsers = next
+      }
+      if (kv.persistent && !state.isWorker) {
+        try {
+          await kv.set('allowedUsers', next)
+        } catch {
+          /* best-effort */
+        }
+      }
     }
 
     let handle
@@ -165,7 +211,7 @@ async function bootstrap(generation) {
         config,
         isWorker: state.isWorker,
         ilinkCreds: creds,
-        storage: state.host?.storage,
+        storage: kv,
         fetchImpl: state.fetchImpl,
         onLog: note,
       })
@@ -194,10 +240,15 @@ async function bootstrap(generation) {
       buffer: inbox,
       client: getIlinkClient(),
       signal: controller.signal,
-      allowedUsers: state.allowedUsers,
-      blockedUsers: state.blockedUsers,
+      allowedUsers: () => state.allowedUsers,
+      blockedUsers: () => state.blockedUsers,
       onError: noteError,
-      onReject: (masked) => note(`拒绝未授权发送者 ${masked}（请在「微信桥」侧栏白名单里加上它）`),
+      onReject: (masked) => {
+        state.rejectedCount += 1
+        state.lastRejectedAt = Date.now()
+        state.lastRejectedFrom = String(masked || '')
+        noteWarn(`拒绝未授权发送者 ${masked}（请在「微信桥」侧栏白名单里加上它）`)
+      },
       onInbound: (m) => {
         state.lastInboundAt = Date.now()
         if (m?.from) state.lastInboundFrom = String(m.from)
@@ -245,10 +296,16 @@ function shutdown() {
   state.abort = null
   try { state.bridge?.stop?.() } catch { /* best-effort */ }
   state.bridge = null
+  try { state.kv?.close?.() } catch { /* best-effort */ }
+  state.kv = null
+  state.creds = null
   state.started = false
   state.mode = null
   state.reason = ''
   state.fetchImpl = null
+  state.rejectedCount = 0
+  state.lastRejectedAt = 0
+  state.lastRejectedFrom = ''
 }
 
 /* ------------------------------ 工具实现 ------------------------------ */
@@ -305,6 +362,14 @@ export function createTools() {
         if (state.mode === 'toolset') {
           lines.push('提示：工具模式下消息不会自动转发，用 wechat_inbox 主动取。')
         }
+        if (bound && state.allowedUsers.length === 0) {
+          lines.push('提示：当前白名单为空（fail-closed），所有入站与出站消息都会被拒绝；请在「微信桥」侧栏配置白名单。')
+        }
+        if (state.rejectedCount > 0) {
+          lines.push(
+            `已拒收未授权消息：${state.rejectedCount} 条（最近来自 ${state.lastRejectedFrom || '未知'}，${new Date(state.lastRejectedAt).toLocaleString()}）`,
+          )
+        }
         if (state.errors.length > 0) {
           lines.push(`最近错误：${state.errors[state.errors.length - 1].message}`)
         }
@@ -326,11 +391,20 @@ export function createTools() {
       async execute({ args } = {}) {
         const taken = inbox.drain(args?.limit)
         if (taken.length === 0) {
-          return {
-            content: state.mode === 'bridge'
-              ? '缓冲为空。（完整桥模式下消息会自动转发给 agent，不经过这里）'
-              : '缓冲为空。（微信侧还没有新消息）',
+          if (state.mode === 'bridge') {
+            return { content: '缓冲为空。（完整桥模式下消息会自动转发给 agent，不经过这里）' }
           }
+          if (state.rejectedCount > 0) {
+            return {
+              content: `缓冲为空。（已拒收 ${state.rejectedCount} 条未授权消息，最近来自 ${state.lastRejectedFrom || '未知'}——请在「微信桥」侧栏白名单里添加发信人）`,
+            }
+          }
+          if (state.allowedUsers.length === 0) {
+            return {
+              content: '缓冲为空。（当前白名单为空，入站消息会被自动拒绝；请在「微信桥」侧栏配置白名单）',
+            }
+          }
+          return { content: '缓冲为空。（微信侧还没有新消息）' }
         }
         const body = taken
           .map((m) => {
@@ -408,9 +482,10 @@ export function createTools() {
 
 async function ensureCredsReady() {
   if (!state.creds) {
+    const kv = ensureStorageReady()
     const creds = deps.createSecretCredsStore({
       secrets: state.host?.secrets,
-      storage: state.host?.storage,
+      storage: kv,
     })
     await creds.init()
     state.creds = creds
@@ -437,6 +512,10 @@ export async function handleUiMessage(_view, message) {
         inboxSize: inbox.size,
         lastInboundAt: state.lastInboundAt,
         lastOutboundAt: state.lastOutboundAt,
+        rejectedCount: state.rejectedCount,
+        lastRejectedAt: state.lastRejectedAt,
+        lastRejectedFrom: state.lastRejectedFrom,
+        storagePersistent: Boolean(state.kv?.persistent),
         errors: state.errors.slice(-5),
       }
     }
@@ -474,8 +553,9 @@ export async function handleUiMessage(_view, message) {
         if (res.ilink_user_id && Array.isArray(state.allowedUsers) && state.allowedUsers.length === 0) {
           const next = [String(res.ilink_user_id)]
           state.allowedUsers = next
-          if (typeof state.host?.storage?.set === 'function') {
-            await state.host.storage.set('allowedUsers', next)
+          const kv = ensureStorageReady()
+          if (kv.persistent) {
+            await kv.set('allowedUsers', next)
           }
         }
         restartAfterBind()
@@ -505,8 +585,9 @@ export async function handleUiMessage(_view, message) {
         : String(message?.allowedUsers ?? '').split(/[\r\n,]+/)
       const next = raw.map((s) => String(s).trim()).filter(Boolean)
       state.allowedUsers = next
-      if (typeof state.host?.storage?.set === 'function') {
-        await state.host.storage.set('allowedUsers', next)
+      const kv = ensureStorageReady()
+      if (kv.persistent) {
+        await kv.set('allowedUsers', next)
       }
       return { ok: true, allowedUsers: [...state.allowedUsers] }
     }
@@ -517,8 +598,9 @@ export async function handleUiMessage(_view, message) {
         : String(message?.blockedUsers ?? '').split(/[\r\n,]+/)
       const next = raw.map((s) => String(s).trim()).filter(Boolean)
       state.blockedUsers = next
-      if (typeof state.host?.storage?.set === 'function') {
-        await state.host.storage.set('blockedUsers', next)
+      const kv = ensureStorageReady()
+      if (kv.persistent) {
+        await kv.set('blockedUsers', next)
       }
       return { ok: true, blockedUsers: [...state.blockedUsers] }
     }

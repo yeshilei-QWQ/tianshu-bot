@@ -74,6 +74,13 @@ function renderState(s) {
   el('inboxSize').textContent = `${s.inboxSize ?? 0} 条`
   el('lastInbound').textContent = fmtTime(s.lastInboundAt)
   el('lastOutbound').textContent = fmtTime(s.lastOutboundAt)
+  const rejectedEl = el('rejectedCount')
+  if (rejectedEl) {
+    const count = Number(s.rejectedCount) || 0
+    rejectedEl.textContent = count > 0
+      ? `${count} 条${s.lastRejectedFrom ? `（最近 ${s.lastRejectedFrom}）` : ''}`
+      : '0 条'
+  }
   el('unbindBtn').disabled = !s.bound
   el('loginBtn').disabled = Boolean(s.bound)
   el('allowedInput').value = Array.isArray(s.allowedUsers) ? s.allowedUsers.join('\n') : ''

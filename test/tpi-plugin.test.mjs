@@ -17,6 +17,7 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, writeFileSync, readFileSync, existsSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const repoRoot = join(fileURLToPath(new URL('.', import.meta.url)), '..')
@@ -247,16 +248,20 @@ test('startBridge 抛错时回落工具模式（不退成 idle）', async () => 
     },
   })
 
+  let contribution = null
   try {
-    const contribution = mod.default.activate({ log: { debug() {}, warn() {} } })
+    contribution = mod.default.activate({ log: { debug() {}, warn() {} } })
     const settled = await waitFor(() => mod.__state().mode === 'toolset')
     assert.ok(settled, `应回落 toolset，实际状态：${JSON.stringify(mod.__state())}`)
     assert.equal(mod.__state().reason, 'bridge-error: 通道启动失败')
     assert.ok(mod.__state().errors.some((e) => e.message.includes('通道启动失败')))
-    assert.ok(Array.isArray(pollerArgs?.allowedUsers), '应透传 allowedUsers')
+    const allowedSnapshot = typeof pollerArgs?.allowedUsers === 'function'
+      ? pollerArgs.allowedUsers()
+      : pollerArgs?.allowedUsers
+    assert.ok(Array.isArray(allowedSnapshot), '应透传 allowedUsers（支持动态读取）')
     assert.equal(typeof pollerArgs?.onReject, 'function', '应透传 onReject')
-    contribution.dispose()
   } finally {
+    contribution?.dispose()
     mod.__setDeps()
   }
 })
@@ -473,6 +478,112 @@ test('pollLogin confirmed：白名单为空时自动填入扫码者 ilink_user_i
     const s = await contribution.ui.onMessage({}, { type: 'getState' })
     assert.deepEqual(s.allowedUsers, ['owner-1'])
     contribution.dispose()
+  } finally {
+    mod.__setDeps()
+  }
+})
+
+test('TPI 3.0 openDatabase(SQLite)：扫码重启保留白名单、存量回填 vs 显式清空、拒收 warn 可观测', async (t) => {
+  const dbDir = mkdtempSync(join(tmpdir(), 'tpi-plugin-sqlite-'))
+  t.after(() => rmSync(dbDir, { recursive: true, force: true }))
+
+  const secretMap = new Map()
+  const makeSecrets = () => ({
+    async get(k) { return secretMap.get(k) ?? null },
+    async set(k, v) { secretMap.set(k, v) },
+    async delete(k) { secretMap.delete(k) },
+  })
+  const makeHostStorage = () => ({
+    async dataDir() { return dbDir },
+    openDatabase(fileName) {
+      return new DatabaseSync(join(dbDir, fileName))
+    },
+  })
+
+  const warnings = []
+  let capturedPollerOpts = null
+  const ilinkDefault = await import('../src/core/ilink-client.mjs')
+  mod.__setDeps({
+    startBridge: async () => ({ ok: false, reason: 'no-serve-target' }),
+    startInboxPoller: async (opts) => {
+      capturedPollerOpts = opts
+    },
+    ilink: {
+      ...ilinkDefault,
+      pollQRStatus: async () => ({
+        status: 'confirmed',
+        bot_token: 'BT-SQLITE',
+        baseurl: 'https://ilinkai.weixin.qq.com',
+        ilink_bot_id: 'bot-sqlite',
+        ilink_user_id: 'owner-sqlite',
+      }),
+    },
+  })
+
+  try {
+    // 1) 扫码确认后自动落库并在 restartAfterBind() 后保留白名单（不再重置为 []）
+    const c1 = mod.default.activate({
+      log: { debug() {}, warn: (m) => warnings.push(m) },
+      secrets: makeSecrets(),
+      storage: makeHostStorage(),
+    })
+    await waitFor(() => mod.__state().mode === 'unbound')
+    const loginRes = await c1.ui.onMessage({}, { type: 'pollLogin', qrcode: 'q-sqlite' })
+    assert.equal(loginRes.status, 'confirmed')
+    await waitFor(() => mod.__state().mode === 'toolset')
+
+    const s1 = await c1.ui.onMessage({}, { type: 'getState' })
+    assert.equal(s1.storagePersistent, true)
+    assert.deepEqual(s1.allowedUsers, ['owner-sqlite'])
+    assert.equal(typeof capturedPollerOpts.allowedUsers, 'function', 'poller 应收到动态白名单 getter')
+    assert.deepEqual(capturedPollerOpts.allowedUsers(), ['owner-sqlite'])
+
+    // 2) 运行中通过控制台修改白名单：poller 闭包立刻感知
+    await c1.ui.onMessage({}, { type: 'saveAllowedUsers', allowedUsers: ['owner-sqlite', 'friend-2'] })
+    assert.deepEqual(capturedPollerOpts.allowedUsers(), ['owner-sqlite', 'friend-2'])
+
+    // 3) 拒收事件走 host.log.warn，且 getState / wechat_status / wechat_inbox 均可观测
+    capturedPollerOpts.onReject('strang…')
+    assert.ok(warnings.some((w) => w.includes('strang…')), '拒收必须通过 host.log.warn 记录')
+    const sRejected = await c1.ui.onMessage({}, { type: 'getState' })
+    assert.equal(sRejected.rejectedCount, 1)
+    assert.equal(sRejected.lastRejectedFrom, 'strang…')
+    assert.ok(sRejected.lastRejectedAt > 0)
+
+    const tools = Object.fromEntries(c1.tools.map((tool) => [tool.name, tool]))
+    const statusRes = await tools.wechat_status.execute()
+    assert.match(statusRes.content, /已拒收未授权消息：1 条/)
+    const inboxRes = await tools.wechat_inbox.execute()
+    assert.match(inboxRes.content, /已拒收 1 条未授权消息/)
+
+    // 4) 显式清空白名单并重启：必须严格保持 []（fail-closed，不回填）
+    await c1.ui.onMessage({}, { type: 'saveAllowedUsers', allowedUsers: [] })
+    c1.dispose()
+
+    const c2 = mod.default.activate({
+      log: { debug() {}, warn: (m) => warnings.push(m) },
+      secrets: makeSecrets(),
+      storage: makeHostStorage(),
+    })
+    await waitFor(() => mod.__state().mode === 'toolset')
+    const s2 = await c2.ui.onMessage({}, { type: 'getState' })
+    assert.deepEqual(s2.allowedUsers, [], '用户显式清空白名单后重启必须保持 []')
+    c2.dispose()
+
+    // 5) 存量已绑定但 SQLite 从未写入过 allowedUsers（模拟 2.0.16 升级）：自动回填 ilink_user_id
+    const db = new DatabaseSync(join(dbDir, 'state.db'))
+    db.prepare('DELETE FROM kv WHERE key = ?').run('allowedUsers')
+    db.close()
+
+    const c3 = mod.default.activate({
+      log: { debug() {}, warn: (m) => warnings.push(m) },
+      secrets: makeSecrets(),
+      storage: makeHostStorage(),
+    })
+    await waitFor(() => mod.__state().mode === 'toolset')
+    const s3 = await c3.ui.onMessage({}, { type: 'getState' })
+    assert.deepEqual(s3.allowedUsers, ['owner-sqlite'], '存量已绑定且无 allowedUsers 记录时应自动回填绑定者本人')
+    c3.dispose()
   } finally {
     mod.__setDeps()
   }

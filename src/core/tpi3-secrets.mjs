@@ -1,5 +1,7 @@
 // tpi3-secrets.mjs — TPI 3.0 宿主密钥与状态存储适配器（host.secrets + host.storage）
-// 零 node:fs 依赖：凭据仅走 host.secrets 加密存储，游标与会话映射走 host.storage（无 storage 时纯内存兜底）。
+// 零 node:fs 依赖：凭据仅走 host.secrets 加密存储，游标与会话映射走 host.storage（优先 openDatabase SQLite，无 storage 时纯内存兜底）。
+
+import { createKvStorage } from './tpi3-storage.mjs'
 
 export function createSecretCredsStore({
   secrets,
@@ -10,9 +12,8 @@ export function createSecretCredsStore({
   const hasSecrets = Boolean(
     secrets && typeof secrets.get === 'function' && typeof secrets.set === 'function' && typeof secrets.delete === 'function',
   )
-  const hasHostStorage = Boolean(
-    storage && typeof storage.get === 'function' && typeof storage.set === 'function',
-  )
+  const kv = createKvStorage(storage)
+  const hasHostStorage = kv.persistent
 
   let cachedCred = null
   let memBuf = ''
@@ -29,11 +30,7 @@ export function createSecretCredsStore({
     memBuf = ''
     lastSavedBuf = undefined
     if (hasHostStorage) {
-      if (typeof storage.delete === 'function') {
-        enqueue(() => storage.delete(bufStorageKey))
-      } else {
-        enqueue(() => storage.set(bufStorageKey, ''))
-      }
+      enqueue(() => kv.delete(bufStorageKey))
       return true
     }
     return false
@@ -61,7 +58,7 @@ export function createSecretCredsStore({
 
       if (hasHostStorage) {
         try {
-          const savedBuf = await storage.get(bufStorageKey)
+          const savedBuf = await kv.get(bufStorageKey)
           if (typeof savedBuf === 'string') {
             memBuf = savedBuf
             lastSavedBuf = savedBuf
@@ -100,7 +97,7 @@ export function createSecretCredsStore({
       if (lastSavedBuf === normalized) return { ok: true, skipped: true }
       lastSavedBuf = normalized
       if (hasHostStorage) {
-        enqueue(() => storage.set(bufStorageKey, normalized))
+        enqueue(() => kv.set(bufStorageKey, normalized))
       }
       return { ok: true }
     },
@@ -119,16 +116,15 @@ export function createStorageSessionStore({
   storageKey = 'chat_sessions',
   readOnly = false,
 } = {}) {
-  const hasHostStorage = Boolean(
-    storage && typeof storage.get === 'function' && typeof storage.set === 'function',
-  )
+  const kv = createKvStorage(storage)
+  const hasHostStorage = kv.persistent
   const map = new Map()
   let pendingWrite = Promise.resolve()
 
   const persist = () => {
     if (readOnly || !hasHostStorage) return
     const snapshot = Object.fromEntries(map.entries())
-    const next = pendingWrite.then(() => storage.set(storageKey, snapshot), () => storage.set(storageKey, snapshot))
+    const next = pendingWrite.then(() => kv.set(storageKey, snapshot), () => kv.set(storageKey, snapshot))
     pendingWrite = next.catch(() => {})
   }
 
@@ -136,7 +132,7 @@ export function createStorageSessionStore({
     async init() {
       if (!hasHostStorage) return
       try {
-        const saved = await storage.get(storageKey)
+        const saved = await kv.get(storageKey)
         if (saved && typeof saved === 'object' && !Array.isArray(saved)) {
           map.clear()
           for (const [k, v] of Object.entries(saved)) {

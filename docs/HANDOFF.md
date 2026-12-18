@@ -1067,3 +1067,9 @@ node -e "const l=require('fs').readFileSync('.state/chat-sessions.jsonl','utf8')
 - **`2.0.14`**（`684e3e6` / `5e3183d`）：`qr.mjs` 新增 `createQrSvgElement` 使用 `createElementNS` 构建 SVG DOM 节点，`console.mjs` 消除 `innerHTML`，星盾 G01/G02/G03/G07/G08 全零告警通过。
 - **`2.0.15`**（`ebe7109` / `6a4867d` / `1873ec5`）：对齐 TPI 官方视图 iframe 通信协议（`parent.postMessage(..., '*')` 发送 `{ tpi: 'view', type: 'ready' | 'post', ... }`，监听 `{ tpi: 'host', type: 'hello' | 'reply' | 'push', ... }`，解决跨源 `location.origin` 丢包导致的宿主响应超时）；加固扫码并发 `loginGen` generation token 及 `unbind` / `saveAllowedUsers` / `saveBlockedUsers` 异常处理。
 - **`2.0.16`**：修复 `console.mjs` 中 `post` 请求 `id` 为字符串 `msg_N` 导致被宿主静默丢弃的问题，改为正整数自增 `const id = ++seq`（与 `tpi2.md` `nextId++` 契约一致）。
+- **`2.0.17`**（2026-12-18，对照《问题报告-微信桥插件-2.0.16》修复 3 项插件侧缺陷）：
+  1. **持久化适配真实 TPI 3.0 `openDatabase`（问题 1）**：新增 `src/core/tpi3-storage.mjs`（`createKvStorage`），优先通过 `host.storage.openDatabase('state.db')` 建 `kv` 表提供 `get/set/delete/close`（零 `node:fs`，向下兼容测试 mock 的 `storage.get/set`），`plugin/tpi/index.mjs`、`createSecretCredsStore`、`createStorageSessionStore` 共享同一连接并在 `shutdown()` 关闭；`bridgeConfig`、`allowedUsers`、`blockedUsers`、`ilink_updates_buf`、`chat_sessions` 全部真正落库。
+  2. **工具模式热更新黑白名单 + 存量已绑定回填（问题 2）**：`startInboxPoller` 支持传入动态 getter 函数读取 `allowedUsers` / `blockedUsers`（兼容数组），控制台保存后无需重启 poller 即刻生效；`loadRuntimeConfig` 精确区分「从未存过 `allowedUsers`」与「显式保存空数组 `[]`」——2.0.16 存量已绑定用户自动回填 `ilink_user_id` 并落库，显式清空则严格保持 `[]`（fail-closed）。
+  3. **入站拒收可观测（问题 4）**：`onReject` 改走 `host.log.warn`，记录 `rejectedCount` / `lastRejectedAt` / `lastRejectedFrom`（脱敏），透出到 `getState`、`wechat_status`、`wechat_inbox` 空缓冲提示及控制台「已拒收」指标。
+  4. **未动边界（问题 3）**：完整桥 `no-serve-target` 仍依赖 TPI 3.0 宿主提供 serve URL/token 注入通道及动态回环端口能力，本轮未改动控制台新增手填表单或清单 `loopback` 端口。
+  5. **验证**：全量 `npm test` **311/311 通过**（含 `node:sqlite` `DatabaseSync` 真实落库、动态白名单热更新、扫码重启保留、存量回填 vs 显式清空、拒收 `warn` 与工具透出单测）；尚未构建 `2.0.17` 发行包 ZIP，也未在真实天枢宿主做活体入站验证。

@@ -215,6 +215,50 @@ test('startInboxPoller：allowedUsers 仅放行名单内发送者，支持跨类
   assert.deepEqual(rejected, ['strang…'])
 })
 
+test('startInboxPoller：支持动态 getter 热更新白名单与黑名单（无需重启 poller）', async () => {
+  const ac = new AbortController()
+  let allowed = []
+  let blocked = []
+  let round = 0
+  const client = {
+    async getUpdates() {
+      round += 1
+      if (round === 1) {
+        return { get_updates_buf: 'r1', msgs: [{ from: 'alice-001', text: '第1条（未加白）' }] }
+      }
+      if (round === 2) {
+        allowed = ['alice-001']
+        return { get_updates_buf: 'r2', msgs: [{ from: 'alice-001', text: '第2条（已加白）' }] }
+      }
+      if (round === 3) {
+        blocked = ['alice-001']
+        ac.abort()
+        return { get_updates_buf: 'r3', msgs: [{ from: 'alice-001', text: '第3条（已拉黑）' }] }
+      }
+      ac.abort()
+      return { get_updates_buf: 'r4', msgs: [] }
+    },
+    normalizeInboundMessages: (resp) => resp.msgs,
+  }
+  const buffer = createInboxBuffer()
+  const rejected = []
+  await startInboxPoller({
+    creds: fakeCreds(),
+    buffer,
+    client,
+    signal: ac.signal,
+    allowedUsers: () => allowed,
+    blockedUsers: () => blocked,
+    sleep: async () => {},
+    onReject: (masked) => rejected.push(masked),
+  })
+  assert.deepEqual(
+    buffer.peek().map((m) => m.text),
+    ['第2条（已加白）'],
+  )
+  assert.equal(rejected.length, 2)
+})
+
 /* ------------------------------ 分片节流发送 ------------------------------ */
 
 test('sendChunkedText：单片不等待，多片之间等待 DEFAULT_SEND_INTERVAL_MS', async () => {
