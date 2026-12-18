@@ -19,6 +19,7 @@ async function main() {
 
   const handle = await startBridge({
     configPath,
+    fetchImpl: globalThis.fetch,
     onLog: (m) => console.log(`[tianshu-bot]${m.replace(/^\[bridge\]/, '')}`),
   })
 

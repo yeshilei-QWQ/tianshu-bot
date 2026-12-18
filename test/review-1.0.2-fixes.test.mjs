@@ -21,10 +21,12 @@ import { createInboxBuffer, startInboxPoller, sendChunkedText, createSendPacer }
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 
-test('1.0.6 G01: tianshu.plugin.json 收窄权限为 fs/net（无 shell）且版本为合法 SemVer', () => {
+test('1.0.6 G01: tianshu.plugin.json 收窄权限为 net 对象（无 shell）且版本为合法 SemVer', () => {
   const manifest = JSON.parse(readFileSync(join(ROOT, 'tianshu.plugin.json'), 'utf8'))
   assert.match(manifest.version, /^\d+\.\d+\.\d+$/)
-  assert.deepEqual(manifest.permissions, { fs: true, net: true })
+  assert.equal(manifest.permissions?.shell, undefined)
+  assert.equal(typeof manifest.permissions?.net, 'object')
+  assert.ok(Array.isArray(manifest.permissions?.net?.hosts))
 })
 
 test('P1-3 + P2-3 + P2-4 + P2-8: 审批编号关联、纯图片不消费、入口白名单守卫与中文/英文同意词', async () => {
@@ -301,9 +303,11 @@ test('P2-6 + P2-16: sendChunkedText 共享调速器节流首片；tightenAcl 失
   assert.deepEqual(waits, [2000])
 
   if (process.platform === 'win32') {
-    const res = tightenAcl('C:/dummy')
+    const res = tightenAcl('C:/dummy', {
+      execFile: () => { throw new Error('access denied') },
+    })
     assert.equal(res.ok, false)
-    assert.match(res.reason, /父目录 ACL|仅对当前用户可读/)
+    assert.match(res.reason, /access denied/)
   }
 })
 

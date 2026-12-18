@@ -40,20 +40,23 @@ export class IlinkChannel extends Channel {
     pollRetryMaxMs = POLL_RETRY_MAX_MS,
     sleep = defaultSleep,
     allowedUsers = [],
+    blockedUsers = [],
+    fetchImpl,
   }) {
     super('ilink')
     this.client = client
     this.creds = creds
     this.botAgent = botAgent
+    this.fetchImpl = fetchImpl
     this.sendIntervalMs = sendIntervalMs
     this.approvalTimeoutMs = approvalTimeoutMs
     this.pollRetryBaseMs = pollRetryBaseMs
     this.pollRetryMaxMs = pollRetryMaxMs
     this.sleep = sleep
-    // 发送者白名单：空数组 = 拒绝一切（fail-closed）。
-    // 微信账号不是身份凭证——谁能给 bot 发消息，谁就能驱动 agent 在本机跑命令。
-    // 所以默认必须是「没人被允许」，由用户在 config 里显式填入自己的 chatId。
+    // 发送者白名单（fail-closed）：空数组默认拒绝一切；显式填入 chatId 或 '*' 才放行。
+    // blockedUsers 黑名单优先级更高：命中即拒绝，即使 allowedUsers 为空或含 '*'。
     this.allowedUsers = Array.isArray(allowedUsers) ? allowedUsers.map(String) : []
+    this.blockedUsers = Array.isArray(blockedUsers) ? blockedUsers.map(String) : []
     this.pendingApproval = new Map() // chatId -> { resolve, timer, seq }
     this._approvalSeq = 0
     this.contextTokens = new Map() // chatId -> 最近一条入站消息的 context_token（回复时回传）
@@ -63,10 +66,12 @@ export class IlinkChannel extends Channel {
     this.cred = null
   }
 
-  /** 只有显式列在 allowedUsers 里的 chatId 才放行；空列表等于全拒（fail-closed）。 */
+  /** 黑名单优先；白名单默认空=全拒（fail-closed），显式 '*' 才放行所有未被拉黑的 chatId。 */
   _isAllowed(chatId) {
-    if (this.allowedUsers.length === 0) return false
     const id = String(chatId)
+    if (Array.isArray(this.blockedUsers) && this.blockedUsers.some((u) => String(u) === id)) return false
+    if (this.allowedUsers.length === 0) return false
+    if (this.allowedUsers.includes('*')) return true
     // 两边都归一再比：配置里写数字、事件里给字符串时不会漏判。
     return this.allowedUsers.some((u) => String(u) === id)
   }
@@ -103,6 +108,7 @@ export class IlinkChannel extends Channel {
         const resp = await this.client.getUpdates({
           baseUrl: this.cred.baseurl, token: this.cred.bot_token,
           buf, botAgent: this.botAgent, signal: this.abort.signal,
+          ...(this.fetchImpl ? { fetchImpl: this.fetchImpl } : {}),
         })
         // 检查业务返回码：token 失效或会话过期时 iLink 返回 HTTP 200 + ret != 0，
         // 不能静默忽略空转，必须抛出进入退避重试与错误上报（P1-10）。
@@ -127,7 +133,10 @@ export class IlinkChannel extends Channel {
           if (m.contextToken) this.contextTokens.set(m.from, m.contextToken)
           if (m.image) {
             try {
-              const { dataUrl, mime, bytes } = await this.client.downloadMediaImage(m.image)
+              const { dataUrl, mime, bytes } = await this.client.downloadMediaImage(
+                m.image,
+                this.fetchImpl ? { fetchImpl: this.fetchImpl } : undefined,
+              )
               console.log(`[ilink] 入站图片 from=${maskId(m.from)} mime=${mime} bytes=${bytes}`)
               this._handleInbound(m, { images: [dataUrl] })
             } catch (err) {
@@ -223,6 +232,7 @@ export class IlinkChannel extends Channel {
         baseUrl: this.cred.baseurl, token: this.cred.bot_token, to: chatId, text,
         contextToken, botAgent: this.botAgent,
         onWarn: (m) => console.warn(`[ilink] ${m}`),
+        ...(this.fetchImpl ? { fetchImpl: this.fetchImpl } : {}),
       })
       console.log(`[ilink] 发送 ok to=${maskId(chatId)} ret=${resp?.ret ?? 0} hasCtx=${Boolean(contextToken)} textLen=${text.length}`)
       return resp

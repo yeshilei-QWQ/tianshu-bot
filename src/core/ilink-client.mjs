@@ -26,8 +26,15 @@ export function validateIlinkBaseUrl(rawUrl) {
   return u.toString().replace(/\/$/, '')
 }
 
+function assertFetchImpl(fetchImpl) {
+  if (typeof fetchImpl !== 'function') {
+    throw new Error('未提供 fetchImpl（TPI 3.0 请传入 host.net 适配器，独立 CLI 请传入 globalThis.fetch）')
+  }
+  return fetchImpl
+}
+
 function resolveRequestBaseUrl(baseUrl, fetchImpl) {
-  if (fetchImpl === fetch) {
+  if (fetchImpl?.__isHostNetAdapter) {
     return `${validateIlinkBaseUrl(baseUrl)}/`
   }
   let u
@@ -86,13 +93,14 @@ function buildBaseInfo(botAgent) {
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
-async function apiPost({ baseUrl, endpoint, body, token, timeoutMs, signal, lenientAbort = false, fetchImpl = fetch }) {
-  const base = resolveRequestBaseUrl(baseUrl, fetchImpl)
+async function apiPost({ baseUrl, endpoint, body, token, timeoutMs, signal, lenientAbort = false, fetchImpl }) {
+  const fn = assertFetchImpl(fetchImpl)
+  const base = resolveRequestBaseUrl(baseUrl, fn)
   const controller = timeoutMs ? new AbortController() : undefined
   const t = controller ? setTimeout(() => controller.abort(), timeoutMs) : undefined
   const signals = [signal, controller?.signal].filter(Boolean)
   try {
-    const res = await fetchImpl(new URL(endpoint, base).toString(), {
+    const res = await fn(new URL(endpoint, base).toString(), {
       method: 'POST',
       headers: buildHeaders({ token }),
       body: JSON.stringify(body),
@@ -115,12 +123,13 @@ async function apiPost({ baseUrl, endpoint, body, token, timeoutMs, signal, leni
   }
 }
 
-async function apiGet({ baseUrl, endpoint, timeoutMs, fetchImpl = fetch }) {
-  const base = resolveRequestBaseUrl(baseUrl, fetchImpl)
+async function apiGet({ baseUrl, endpoint, timeoutMs, fetchImpl }) {
+  const fn = assertFetchImpl(fetchImpl)
+  const base = resolveRequestBaseUrl(baseUrl, fn)
   const controller = timeoutMs ? new AbortController() : undefined
   const t = controller ? setTimeout(() => controller.abort(), timeoutMs) : undefined
   try {
-    const res = await fetchImpl(new URL(endpoint, base).toString(), {
+    const res = await fn(new URL(endpoint, base).toString(), {
       method: 'GET',
       headers: {
         'iLink-App-Id': ILINK_APP_ID,
@@ -182,7 +191,7 @@ export async function getUpdates({ baseUrl, token, buf = '', timeoutMs = LONG_PO
 export async function sendMessage({
   baseUrl, token, to, text, contextToken, botAgent,
   maxAttempts = 5, onWarn,
-  post = apiPost, backoffBaseMs = 1000,
+  post = apiPost, backoffBaseMs = 1000, fetchImpl,
 }) {
   const body = {
     msg: {
@@ -201,6 +210,7 @@ export async function sendMessage({
     try {
       const resp = await post({
         baseUrl, endpoint: 'ilink/bot/sendmessage', token, timeoutMs: API_TIMEOUT_MS, body,
+        ...(fetchImpl ? { fetchImpl } : {}),
       })
       const ret = resp?.ret ?? 0
       const errmsg = resp?.errmsg ?? ''
@@ -361,7 +371,7 @@ async function readBoundedBuffer(res, maxBytes) {
 /** 从微信 CDN 下载图片并在需要时用 AES-128-ECB 解密，返回 { mime, bytes, dataUrl }。 */
 export async function downloadMediaImage(
   image,
-  { fetchImpl = fetch, timeoutMs = 30_000, maxBytes = MAX_IMAGE_BYTES } = {},
+  { fetchImpl, timeoutMs = 30_000, maxBytes = MAX_IMAGE_BYTES } = {},
 ) {
   let url = ''
   if (image?.full_url) {
@@ -375,9 +385,10 @@ export async function downloadMediaImage(
     url = `${CDN_BASE_URL}/download?encrypted_query_param=${encodeURIComponent(image.encrypt_query_param)}`
   }
   if (!url) throw new Error('缺少图片下载参数（full_url / encrypt_query_param）')
+  const fn = assertFetchImpl(fetchImpl)
 
   // 禁止跟随重定向，防止允许域名通过 302 跳转到内网地址绕过 host 白名单（P1-9）。
-  const res = await fetchImpl(url, { signal: AbortSignal.timeout(timeoutMs), redirect: 'error' })
+  const res = await fn(url, { signal: AbortSignal.timeout(timeoutMs), redirect: 'error' })
   if (!res.ok) throw new Error(`图片下载失败：HTTP ${res.status}`)
 
   const rawBuf = await readBoundedBuffer(res, maxBytes)

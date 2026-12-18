@@ -70,7 +70,7 @@ export function loadConfig(configPath = DEFAULT_CONFIG_FILE) {
 /**
  * 由配置推导出「对 serve 的可用连接」。
  *
- * 发现顺序（不读取宿主进程环境变量，满足插件安全门禁 G08）：
+ * 发现顺序（不读取宿主进程环境变量，满足插件安全门禁）：
  *   1. 显式传给 startBridge 的 override（最高优先）
  *   2. 配置文件里的 serve.baseUrl / serve.token
  */
@@ -400,7 +400,7 @@ export function createTurnRunner({
 /* ------------------------------ 启动桥 ------------------------------ */
 
 /** 建通道注册表（按 config.channels[].enabled 装配）。导出便于单测。 */
-export function buildRegistry(config, { ilinkCreds, botAgent = 'Tianshu Weixin Channel' } = {}) {
+export function buildRegistry(config, { ilinkCreds, botAgent = 'Tianshu Weixin Channel', fetchImpl } = {}) {
   // 未实现的 ACP 通道直接拒绝装配，防止与 cli 抢 stdin 并在首条回复时抛 not implemented（P2-19）。
   if (config.channels?.acp?.enabled) {
     throw new Error('ACP 通道尚未实现，请将 config.channels.acp.enabled 设为 false')
@@ -420,6 +420,7 @@ export function buildRegistry(config, { ilinkCreds, botAgent = 'Tianshu Weixin C
         ...(ilinkCfg.approvalTimeoutMs != null ? { approvalTimeoutMs: ilinkCfg.approvalTimeoutMs } : {}),
         ...(ilinkCfg.pollRetryBaseMs != null ? { pollRetryBaseMs: ilinkCfg.pollRetryBaseMs } : {}),
         ...(ilinkCfg.pollRetryMaxMs != null ? { pollRetryMaxMs: ilinkCfg.pollRetryMaxMs } : {}),
+        ...(fetchImpl ? { fetchImpl } : {}),
       })
     },
   }
@@ -441,9 +442,11 @@ export async function startBridge({
   serveOverride,
   client: injectedClient,
   registry: injectedRegistry,
+  ilinkCreds: injectedIlinkCreds,
   onLog = () => {},
   singleInstance = true,
   isWorker = false,
+  fetchImpl,
   lockPath: lockPathOverride,
   now,
   sleep,
@@ -473,14 +476,15 @@ export async function startBridge({
     const client = injectedClient ?? new TianshuClient({
       baseUrl: target.baseUrl,
       token: target.token,
+      fetchImpl,
       allowInsecureHttp: Boolean(config.serve?.allowInsecureHttp),
     })
     const store = new ChatSessionStore(join(stateDir, 'chat-sessions.jsonl'), { readOnly: isWorker })
     // iLink 状态目录：优先 config.channels.ilink.stateDir，缺省落到**顶层 stateDir**
     // ——桥的所有状态本该在一处，且配置里漏写 channels.ilink.stateDir 时不该改变行为，更不该崩。
     const ilinkStateDirCfg = config.channels?.ilink?.stateDir
-    const ilinkCreds = createIlinkStore(ilinkStateDirCfg ? absFromRoot(ilinkStateDirCfg) : stateDir)
-    const registry = injectedRegistry ?? buildRegistry(config, { ilinkCreds })
+    const ilinkCreds = injectedIlinkCreds ?? createIlinkStore(ilinkStateDirCfg ? absFromRoot(ilinkStateDirCfg) : stateDir)
+    const registry = injectedRegistry ?? buildRegistry(config, { ilinkCreds, fetchImpl })
 
     // 默认 ask 而不是 skip：skip 等于 dangerously-skip-permissions，
     // 任何能发消息给 bot 的账号都能让 agent 无确认地执行写类工具（ISSUES P0-2）。

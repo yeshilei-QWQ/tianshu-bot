@@ -49,18 +49,22 @@ test('_parseApproval：非批准输入一律 reject（fail-closed）', () => {
   }
 })
 
-// P0-2：微信账号不是身份凭证——谁能给 bot 发消息，谁就能驱动 agent 跑命令。
-// 白名单缺省为空，语义必须是「全拒」，而不是「不限」。
-const allowed = (list) => {
+// 白名单默认拒绝（fail-closed）；只有显式 '*' 才不限制；blockedUsers 优先级最高。
+const allowed = (list, blocked = []) => {
   const ch = Object.create(IlinkChannel.prototype)
   ch.allowedUsers = list
+  ch.blockedUsers = blocked
   return (id) => ch._isAllowed(id)
 }
 
-test('_isAllowed：空名单拒绝一切（fail-closed）', () => {
+test('_isAllowed：空名单默认拒绝；显式 * 才放行；黑名单优先', () => {
   const isAllowed = allowed([])
   assert.equal(isAllowed('wxid_anyone'), false)
   assert.equal(isAllowed(''), false)
+  assert.equal(allowed(['*'])('wxid_anyone'), true)
+  assert.equal(allowed(['*'], ['wxid_bad'])('wxid_bad'), false)
+  assert.equal(allowed(['*'], ['wxid_bad'])('wxid_good'), true)
+  assert.equal(allowed(['wxid_me'], ['wxid_me'])('wxid_me'), false)
 })
 
 test('_isAllowed：只有名单内的 chatId 放行', () => {
